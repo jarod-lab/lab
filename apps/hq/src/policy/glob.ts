@@ -5,9 +5,16 @@
 // one segment, never a slash; `?` is exactly one character; everything else is literal and the match
 // is against the whole path. A `**` inside a longer segment (`a**b`) is a single `*`.
 
+/**
+ * The longest path hq reads as a path (the length hq stores a reported file at, `FILE_MAX_CHARS`;
+ * a test pins the two equal). A longer one is not a path of this repository: it is refused, so a
+ * hostile list cannot make the matcher chew on megabytes, and the file list reads as unknown.
+ */
+export const PATH_MAX_CHARS = 500
+
 /** True for a repo-relative path with no spelling that could slip past a glob. */
 export function isCleanPath(path: string): boolean {
-  if (typeof path !== "string" || path.length === 0) return false
+  if (typeof path !== "string" || path.length === 0 || path.length > PATH_MAX_CHARS) return false
   if (path.includes("\\") || path.includes("\0")) return false
   return path.split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..")
 }

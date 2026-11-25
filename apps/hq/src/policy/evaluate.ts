@@ -81,10 +81,14 @@ export function evaluateStart(
   unlocks: UnlockRow[] | null,
 ): StartVerdict {
   if (f.paused !== false) return refuse("paused", "Agents are paused")
-  const itemLimit = Math.min(
-    policy.attempts.perItem,
-    typeof f.itemAttemptLimit === "number" ? f.itemAttemptLimit : Number.POSITIVE_INFINITY,
-  )
+  // The item's own limit counts only when it is a usable one (a whole number of at least 1). A limit
+  // that is not (NaN, 0, a negative, a fraction, infinity: data that should not exist) never becomes
+  // the `attemptLimit` of an allowed start: the answer falls back to the policy's, and the origins
+  // that charge the per-item budget refuse below, fail closed.
+  const given = f.itemAttemptLimit
+  const usable = typeof given === "number" && Number.isInteger(given) && given >= 1
+  const unusable = given !== null && !usable
+  const itemLimit = usable ? Math.min(policy.attempts.perItem, given) : policy.attempts.perItem
   const allowed: StartVerdict = { allowed: true, attemptLimit: itemLimit }
 
   switch (f.origin) {
@@ -116,6 +120,12 @@ export function evaluateStart(
         return refuse(
           "daily_attempts",
           `The daily limit of ${policy.attempts.perDay} attempts is used`,
+        )
+      }
+      if (unusable) {
+        return refuse(
+          "item_attempts",
+          "This item's attempt limit is not usable, so no attempt starts",
         )
       }
       if (!(count(f.itemAttemptsUsed) && f.itemAttemptsUsed < itemLimit)) {

@@ -8,7 +8,7 @@ import {
 } from "./constants"
 import { DEFAULT_POLICY } from "./defaults"
 import { matchesGlob } from "./glob"
-import { tierOf } from "./tiers"
+import { filesKnown, tierOf } from "./tiers"
 import type { PolicyConfig } from "./types"
 
 const matchesAny = (path: string, globs: readonly string[]) =>
@@ -216,5 +216,30 @@ describe("tierOf", () => {
     const paths = ["README.md"]
     tierOf({ paths, fileCount: 1 }, DEFAULT_POLICY)
     expect(paths).toEqual(["README.md"])
+  })
+})
+
+describe("filesKnown counts DISTINCT paths (A1 carry)", () => {
+  it("a list repeating one path does not read as complete for a larger count", () => {
+    expect(filesKnown({ paths: ["a.md", "a.md"], fileCount: 2 })).toBe(false)
+    expect(filesKnown({ paths: ["a.md", "a.md", "a.md"], fileCount: 3 })).toBe(false)
+    expect(filesKnown({ paths: ["a.md", "b.md"], fileCount: 2 })).toBe(true)
+    expect(filesKnown({ paths: ["a.md", "a.md", "b.md"], fileCount: 3 })).toBe(false)
+  })
+
+  it("a padded duplicate list is tier 1, whatever its length", () => {
+    expect(tierOf({ paths: ["README.md", "README.md"], fileCount: 2 }, DEFAULT_POLICY)).toBe(
+      "tier1",
+    )
+    expect(tierOf({ paths: Array(50).fill("README.md"), fileCount: 50 }, DEFAULT_POLICY)).toBe(
+      "tier1",
+    )
+    expect(tierOf({ paths: ["README.md", "docs/a.md"], fileCount: 2 }, DEFAULT_POLICY)).toBe(
+      "tier3",
+    )
+  })
+
+  it("a path the same file spelled two ways is two paths only if the spellings differ", () => {
+    expect(filesKnown({ paths: ["a.md", "./a.md"], fileCount: 2 })).toBe(false)
   })
 })

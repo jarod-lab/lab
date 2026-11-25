@@ -1,13 +1,14 @@
 import { createDb } from "@lab/db"
 import { AppError } from "@lab/errors"
 import { eq, max } from "drizzle-orm"
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { autonomyPolicies, policyAudit } from "../db/schema"
 import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import { DEFAULT_POLICY } from "../policy/defaults"
 import type { PolicyConfig } from "../policy/types"
 import { readPolicy, savePolicy } from "./policy"
+import { RACE_LOCK_TIMEOUT_MS, takeRaceFileLock } from "./race-lock.test.helpers"
 
 // Two saves of one baseVersion must have one winner and one CONFLICT. That is decided inside
 // Postgres (the policy advisory lock, the baseVersion compare against the version read under it,
@@ -41,7 +42,15 @@ describe.skipIf(!REAL)(
     const now = new Date("2026-11-17T12:00:00Z")
     const client = (i: number) => clients[i % CLIENTS] as typeof admin
 
+    // Taken for the whole file: it saves policy versions, which the attempt doors and the day's budget
+    // read, and the other race files read the stored policy while they run.
+    let releaseRaceLock: () => Promise<void> = async () => {}
+    beforeAll(async () => {
+      releaseRaceLock = await takeRaceFileLock(admin.$client)
+    }, RACE_LOCK_TIMEOUT_MS)
+
     afterAll(async () => {
+      await releaseRaceLock()
       await Promise.all(clients.map((c) => c.$client.end()))
     })
 

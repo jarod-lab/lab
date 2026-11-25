@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
-import { isCleanPath, matchesGlob } from "./glob"
+import { FILE_MAX_CHARS } from "../work/constants"
+import { isCleanPath, matchesGlob, PATH_MAX_CHARS } from "./glob"
 
 describe("matchesGlob", () => {
   it("`payments/**` matches below payments and not a nested payments directory", () => {
@@ -126,5 +127,20 @@ describe("isCleanPath", () => {
     ]) {
       expect(isCleanPath(p), JSON.stringify(p)).toBe(false)
     }
+  })
+})
+
+describe("isCleanPath caps a path's length (A1 carry)", () => {
+  it("a path of the longest allowed length is clean and one character more is not", () => {
+    const base = "a/".repeat(10)
+    const atCap = base + "b".repeat(PATH_MAX_CHARS - base.length)
+    expect(atCap).toHaveLength(PATH_MAX_CHARS)
+    expect(isCleanPath(atCap)).toBe(true)
+    expect(isCleanPath(`${atCap}b`)).toBe(false)
+    expect(isCleanPath("a".repeat(100_000))).toBe(false)
+  })
+
+  it("the cap is the one hq stores a reported file path at", () => {
+    expect(PATH_MAX_CHARS).toBe(FILE_MAX_CHARS)
   })
 })

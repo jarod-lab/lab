@@ -844,6 +844,72 @@ describe("the trust rule (real Postgres via PGlite)", () => {
     }
   })
 
+  describe("the enforcement operations (check_attempt_start, get_merge_verdict)", () => {
+    const AGENT_SCOPE = {
+      hq_entry: ["read"],
+      hq_proposal: ["read", "create"],
+      hq_run: ["read", "create", "update"],
+      hq_spend: ["read", "record", "request"],
+    }
+    const NAMES = ["check_attempt_start", "get_merge_verdict"]
+
+    it("neither asks for a person-only action or for anything outside the agent's scope: the key is not re-minted or widened", () => {
+      const ops = createHqOperations({ db: hq.db, now: hq.now })
+      const personOnly: Record<string, readonly string[]> = PERSON_ONLY_ACTIONS
+      for (const name of NAMES) {
+        const op = ops.find((o) => o.name === name)
+        expect(op, name).toBeDefined()
+        for (const [resource, actions] of Object.entries(op?.permissions ?? {})) {
+          for (const action of actions as string[]) {
+            expect(personOnly[resource] ?? [], `${name} ${resource}:${action}`).not.toContain(
+              action,
+            )
+            expect(
+              (AGENT_SCOPE as Record<string, string[]>)[resource] ?? [],
+              `${name} ${resource}:${action}`,
+            ).toContain(action)
+          }
+        }
+      }
+    })
+
+    it("the agent's key (and a key minted with decide, which the front door strips) can call both; a read-only key can read the verdict but not ask for a start", async () => {
+      const agent = await key(founder, AGENT_SCOPE)
+      const minted = await key(founder, {
+        ...AGENT_SCOPE,
+        hq_proposal: ["read", "create", "decide"],
+      })
+      const readOnly = await key(founder, { hq_run: ["read"] })
+      for (const as of [agent, minted]) {
+        expect((await hq.call(as, "POST", "/v1/autonomy/attempt-checks", {})).status).toBe(200)
+        expect((await hq.call(as, "GET", "/v1/work-items/FAC-999999/merge-verdict")).status).toBe(
+          404,
+        )
+      }
+      expect((await hq.call(readOnly, "POST", "/v1/autonomy/attempt-checks", {})).status).toBe(403)
+      expect(
+        (await hq.call(readOnly, "GET", "/v1/work-items/FAC-999999/merge-verdict")).status,
+      ).toBe(404)
+    })
+
+    it("asking never starts or approves anything: a check and a verdict leave no attempt, approval or pause row", async () => {
+      const agent = await key(founder, AGENT_SCOPE)
+      const count = async () => ({
+        audit: (
+          await hq.db
+            .select()
+            .from(policyAudit)
+            .where(inArray(policyAudit.kind, ["paused", "resumed", "merge_gate"]))
+        ).length,
+        versions: (await hq.db.select().from(autonomyPolicies)).length,
+      })
+      const before = await count()
+      await hq.call(agent, "POST", "/v1/autonomy/attempt-checks", {})
+      await hq.call(agent, "POST", "/v1/autonomy/attempt-checks", { itemRef: "FAC-999999" })
+      expect(await count()).toEqual(before)
+    })
+  })
+
   /** An entry at version 1, put there by the founder's approval. */
   async function approvedEntry(slug: string, text: string): Promise<string> {
     const { body } = await propose(await key(founder, { hq_proposal: ["create"] }), text, slug)

@@ -1,9 +1,10 @@
 import { createDb } from "@lab/db"
 import { and, gt, inArray, max, sql } from "drizzle-orm"
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { policyAudit } from "../db/schema"
 import { lockPauseShared, pauseAgents, readPause, resumeAgents } from "./pause"
+import { RACE_LOCK_TIMEOUT_MS, takeRaceFileLock } from "./race-lock.test.helpers"
 import type { Tx } from "./work-items"
 
 // The kill switch under real concurrency. The lock that makes `seq` order commit order, and the
@@ -41,10 +42,17 @@ describe.skipIf(!REAL)(
     const run = crypto.randomUUID().slice(0, 8)
     const who = (name: string) => `${name}-${run}`
 
+    // Taken for the whole file: a file that calls the attempt doors must not overlap a paused database.
+    let releaseRaceLock: () => Promise<void> = async () => {}
+    beforeAll(async () => {
+      releaseRaceLock = await takeRaceFileLock(admin.$client)
+    }, RACE_LOCK_TIMEOUT_MS)
+
     afterAll(async () => {
       try {
         await resumeAgents(admin, { founderId: who("cleanup"), now: new Date() })
       } finally {
+        await releaseRaceLock()
         await Promise.all(clients.map((c) => c.$client.end()))
       }
     })

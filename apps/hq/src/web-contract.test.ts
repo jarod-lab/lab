@@ -3,7 +3,7 @@
 // same zod schemas the client uses and compared on status, error code and the keys of the body.
 import { sql } from "drizzle-orm"
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
-import type { z } from "zod"
+import { z } from "zod"
 
 import { seedWork } from "../scripts/seed-work.mjs"
 import { createHqClient, type HqClient } from "../web/src/api/client"
@@ -2395,5 +2395,235 @@ describe("get_digest's pipeline: the fake and hq agree", () => {
     } finally {
       await dropped.close()
     }
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// The autonomy policy reads (A3). Real hq only: the fake (web/src/test/fake-hq.ts) does not serve
+// /v1/autonomy/* until the web client node (A10), which turns each row below into a real-versus-fake
+// comparison like the ones above. The schemas here are strict, so they pin the key set the fake must
+// reproduce: a key hq adds or drops fails here first.
+// ---------------------------------------------------------------------------------------------
+const iso = z.string().datetime()
+const levelSchema = z.enum(["observe", "open_pr", "auto_merge"])
+const classes = [
+  "github_issue",
+  "ci_failure",
+  "manual",
+  "sentry",
+  "posthog",
+  "readiness_setup",
+] as const
+const perClass = <T extends z.ZodType>(value: T) =>
+  z.strictObject(
+    Object.fromEntries(classes.map((c) => [c, value])) as Record<(typeof classes)[number], T>,
+  )
+const policyConfigSchema = z.strictObject({
+  autonomy: perClass(levelSchema),
+  tiers: z.strictObject({
+    tier1: z.strictObject({ paths: z.array(z.string()), checks: z.string() }),
+    tier2: z.strictObject({
+      paths: z.array(z.string()),
+      journeys: z.array(
+        z.strictObject({ id: z.string(), name: z.string(), paths: z.array(z.string()) }),
+      ),
+      checks: z.string(),
+    }),
+    tier3: z.strictObject({ checks: z.string() }),
+  }),
+  attempts: z.strictObject({
+    perItem: z.number(),
+    perDay: z.number(),
+    turnLimit: z.number(),
+    timeoutMinutes: z.number(),
+  }),
+  headroomReservePercent: z.number(),
+  autoMerge: z.strictObject({ maxDiffLines: z.number() }),
+  flags: z.strictObject({
+    autoDispatch: z.boolean(),
+    autoMergeByPolicy: z.boolean(),
+    defaultAfterTimeout: z.boolean(),
+    defaultAfterMinutes: z.number(),
+  }),
+  notifications: z.strictObject({
+    tier1_approval: z.string(),
+    guardrail_tripped: z.string(),
+    factory_silent: z.string(),
+    question_no_default: z.string(),
+    everything_else: z.string(),
+  }),
+  sandboxTools: z.array(z.string()),
+})
+const autonomyPolicyReply = z.strictObject({
+  version: z.number().int(),
+  policy: policyConfigSchema,
+  updatedAt: iso.nullable(),
+  updatedBy: z.string().nullable(),
+  decisions: z.strictObject({
+    levelCeiling: perClass(levelSchema),
+    autoDispatch: z.boolean(),
+    autoMerge: z.boolean(),
+    defaultAfterTimeout: z.boolean(),
+  }),
+  decisionsHash: z.string().regex(/^[0-9a-f]{64}$/),
+  neverAutoMerge: z.array(z.string()),
+  pause: z.strictObject({
+    paused: z.boolean(),
+    since: iso.nullable(),
+    by: z.string().nullable(),
+    note: z.string().nullable(),
+  }),
+  autopilot: z.strictObject({ on: z.boolean(), reason: z.string() }),
+  effective: perClass(
+    z.strictObject({
+      level: levelSchema,
+      limitedBy: z.enum(["policy", "hard_ceiling", "founder_decision", "readiness"]).nullable(),
+    }),
+  ),
+  unlocks: z.array(z.unknown()).nullable(),
+  enforcement: z.strictObject({
+    attemptsPerItem: z.enum(["enforced", "recorded"]),
+    attemptsPerDay: z.enum(["enforced", "recorded"]),
+    autonomy: z.enum(["enforced", "recorded"]),
+    turnLimit: z.enum(["enforced", "recorded"]),
+    timeoutMinutes: z.enum(["enforced", "recorded"]),
+    headroomReserve: z.enum(["enforced", "recorded"]),
+    notifications: z.enum(["enforced", "recorded"]),
+    sandboxTools: z.enum(["enforced", "recorded"]),
+  }),
+})
+const validationReply = z.strictObject({
+  ok: z.boolean(),
+  violations: z.array(z.strictObject({ path: z.string(), rule: z.string(), message: z.string() })),
+})
+const changesReply = z.strictObject({
+  changes: z.array(
+    z.strictObject({
+      version: z.number().int(),
+      at: iso,
+      by: z.string(),
+      note: z.string().nullable(),
+      changes: z.array(
+        z.strictObject({ path: z.string(), before: z.unknown(), after: z.unknown() }),
+      ),
+    }),
+  ),
+  nextCursor: z.string().nullable(),
+})
+const auditReply = z.strictObject({
+  events: z.array(
+    z.strictObject({
+      seq: z.number().int(),
+      at: iso,
+      kind: z.string(),
+      actorType: z.enum(["founder", "agent", "system", "policy"]),
+      actorId: z.string(),
+      subject: z.string().nullable(),
+      reason: z.string().nullable(),
+      message: z.string().nullable(),
+      detail: z.record(z.string(), z.unknown()).nullable(),
+    }),
+  ),
+  nextCursor: z.string().nullable(),
+})
+const savedReply = z.strictObject({
+  version: z.number().int(),
+  changes: z.array(z.strictObject({ path: z.string(), before: z.unknown(), after: z.unknown() })),
+})
+
+describe("the autonomy policy replies of real hq (A10 adds the fake's side)", () => {
+  let hq: Awaited<ReturnType<typeof createHqHarness>>
+  const cookies = {} as Record<Caller, string>
+  beforeAll(async () => {
+    hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    cookies.founder = (await hq.signUp("founder@example.com")).cookie
+    cookies["non-founder"] = (await hq.signUp("someone@example.com")).cookie
+    cookies["signed-out"] = ""
+  })
+  afterAll(async () => {
+    await hq.close()
+  })
+
+  const send = (as: Caller, method: "GET" | "POST", path: string, body?: unknown) =>
+    harnessFetch(hq.app, cookies[as])(`${BASE}${path}`, {
+      method,
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+
+  const reads: [string, string, z.ZodType, "GET" | "POST", unknown?][] = [
+    ["get_autonomy_policy", "/v1/autonomy/policy", autonomyPolicyReply, "GET"],
+    [
+      "validate_autonomy_policy",
+      "/v1/autonomy/policy/validation",
+      validationReply,
+      "POST",
+      { policy: null },
+    ],
+    ["list_policy_changes", "/v1/autonomy/policy/changes", changesReply, "GET"],
+    ["list_policy_audit", "/v1/autonomy/audit", auditReply, "GET"],
+  ]
+
+  it.each(reads)(
+    "%s: a founder reads the strict schema, a non-founder is 403, signed out is 401",
+    async (_name, path, schema, method, body) => {
+      const founder = await send("founder", method, path, body)
+      expect(founder.status).toBe(200)
+      expect(schema.parse(await founder.json())).toBeDefined()
+      const stranger = await send("non-founder", method, path, body)
+      expect(stranger.status).toBe(403)
+      expect(errorEnvelopeSchema.parse(await stranger.json()).error.code).toBe("FORBIDDEN")
+      const out = await send("signed-out", method, path, body)
+      expect(out.status).toBe(401)
+      expect(errorEnvelopeSchema.parse(await out.json()).error.code).toBe("UNAUTHORIZED")
+    },
+  )
+
+  it("a save, a refusal and a stale base answer with the envelope the client reads", async () => {
+    const before = autonomyPolicyReply.parse(
+      await (await send("founder", "GET", "/v1/autonomy/policy")).json(),
+    )
+    const next = structuredClone(before.policy)
+    next.attempts.perDay = 41
+    const saved = await send("founder", "POST", "/v1/autonomy/policy", {
+      baseVersion: before.version,
+      policy: next,
+      note: "one more a day",
+    })
+    expect(saved.status).toBe(200)
+    expect(savedReply.parse(await saved.json())).toEqual({
+      version: before.version + 1,
+      changes: [{ path: "attempts.perDay", before: before.policy.attempts.perDay, after: 41 }],
+    })
+    const stale = await send("founder", "POST", "/v1/autonomy/policy", {
+      baseVersion: before.version,
+      policy: next,
+    })
+    expect(stale.status).toBe(409)
+    expect(errorEnvelopeSchema.parse(await stale.json()).error.code).toBe("CONFLICT")
+    const refused = await send("founder", "POST", "/v1/autonomy/policy", {
+      baseVersion: before.version + 1,
+      policy: "no",
+    })
+    expect(refused.status).toBe(400)
+    const envelope = errorEnvelopeSchema.parse(await refused.json())
+    expect(envelope.error.code).toBe("BAD_REQUEST")
+    expect(envelope.error.message).toMatch(/^Policy refused: /)
+    const stranger = await send("non-founder", "POST", "/v1/autonomy/policy", {
+      baseVersion: 0,
+      policy: next,
+    })
+    expect(stranger.status).toBe(403)
+    // the log reads back through the strict schemas
+    const log = changesReply.parse(
+      await (await send("founder", "GET", "/v1/autonomy/policy/changes")).json(),
+    )
+    expect(log.changes[0]).toMatchObject({ version: before.version + 1, note: "one more a day" })
+    const audit = auditReply.parse(
+      await (await send("founder", "GET", "/v1/autonomy/audit")).json(),
+    )
+    expect(audit.events.map((e) => e.kind)).toEqual(
+      expect.arrayContaining(["policy_saved", "policy_refused"]),
+    )
   })
 })

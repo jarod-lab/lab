@@ -1,6 +1,7 @@
 import { defineRegistry } from "@lab/api"
 import { z } from "zod"
 
+import { autonomyOperations } from "./autonomy"
 import { digestOperations } from "./digest"
 import { entryOperations } from "./entries"
 import { policyOperations } from "./policy"
@@ -42,6 +43,7 @@ const hq_status = defineOperation({
 export function createHqOperations(deps: HqDeps) {
   return defineRegistry([
     hq_status,
+    ...autonomyOperations(deps),
     ...digestOperations(deps),
     ...entryOperations(deps),
     ...policyOperations(deps),

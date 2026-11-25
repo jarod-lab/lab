@@ -220,6 +220,12 @@ everywhere: a new concept gets a line here before it gets code. Keep each entry 
   attempt at its next station, until a person resumes. Signals, reads and chat keep working.
 - **Readiness check** — one fact about a repo (reproduce, detect, verify or undo) from a probe or a
   founder's attestation. It is evidence: it can only lower what an agent may do, never raise it.
+- **Policy audit** — the append-only record of what the policy decided and who changed it: saves and
+  refused saves, pauses and resumes, refused starts, recorded results, attestations and setup
+  requests. A trigger refuses any update or delete; a refusal loop writes one row a minute.
+- **Attestation** — a founder's word that a readiness check holds for a repo, good for 30 days (a
+  person only: no key or token can make one). It is the only thing besides a probe that makes a
+  check pass, and every auto-merge unlock needs it for the undo checks.
 - **Founder decision** — a widening of what an agent may do without a founder, recorded in a founder's
   own words and committed as `FOUNDER_DECISIONS`. Undecided is the default: Observe and Open PR only.
 

@@ -2759,3 +2759,185 @@ describe("the enforcement replies of real hq (A10 adds the fake's side)", () => 
     expect(errorEnvelopeSchema.parse(await missing.json()).error.code).toBe("NOT_FOUND")
   })
 })
+
+// ---------------------------------------------------------------------------------------------
+// The readiness replies (A7). Real hq only, like the policy and enforcement replies above: the fake
+// serves none of /v1/readiness/* until the web client node (A10) turns each row into a
+// real-versus-fake comparison, and the Readiness screen (A12) reads this exact shape. The schemas
+// are strict, so a key hq adds or drops fails here first. `finding` is plain capped text: a screen
+// renders it as text, never as markup or a link.
+// ---------------------------------------------------------------------------------------------
+const readinessCheck = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  detail: z.string(),
+  finding: z.string().nullable(),
+  status: z.enum(["pass", "partial", "missing", "unknown"]),
+  source: z.enum(["probe", "attested", "none"]),
+  evidence: z.array(z.string()),
+  probedAt: iso.nullable(),
+  attestedBy: z.string().nullable(),
+  expiresAt: iso.nullable(),
+  probeKind: z.string().nullable(),
+  attestable: z.boolean(),
+})
+const readinessReply = z.strictObject({
+  repos: z.array(
+    z.strictObject({
+      repo: z.string(),
+      probedAt: iso.nullable(),
+      passing: z.number().int(),
+      total: z.literal(10),
+      groups: z.array(
+        z.strictObject({
+          id: z.enum(["reproduce", "detect", "verify", "undo"]),
+          name: z.string(),
+          why: z.string(),
+          checks: z.array(readinessCheck),
+        }),
+      ),
+      unlocks: z.array(
+        z.strictObject({
+          level: z.enum(["observe", "open_pr", "auto_merge_tier3", "auto_merge_tier2"]),
+          state: z.enum(["reached", "partial", "locked"]),
+          needs: z.string(),
+          missing: z.array(z.string()),
+          journeys: z.strictObject({ covered: z.number(), total: z.number() }).nullable(),
+          blockedByDecision: z.boolean(),
+        }),
+      ),
+      setups: z.array(
+        z.strictObject({
+          checkId: z.string(),
+          journeyId: z.string().nullable(),
+          title: z.string(),
+          open: z.strictObject({ itemId: z.string(), displayId: z.string() }).nullable(),
+        }),
+      ),
+      probeRequestedAt: iso.nullable(),
+    }),
+  ),
+})
+const recordedReply = z.strictObject({ recorded: z.number().int() })
+const attestedReply = z.strictObject({ expiresAt: iso })
+const probeRequestedReply = z.strictObject({ requestedAt: iso })
+const setupReply = z.strictObject({
+  itemId: z.string(),
+  displayId: z.string().regex(/^FAC-\d+$/),
+  brief: z.string(),
+  started: z.boolean(),
+  dispatch: z.enum(["label", "claim"]),
+  message: z.string().nullable(),
+})
+
+describe("the readiness replies of real hq (A10 adds the fake's side)", () => {
+  let hq: Awaited<ReturnType<typeof createHqHarness>>
+  const cookies = {} as Record<Caller, string>
+  beforeAll(async () => {
+    hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    cookies.founder = (await hq.signUp("founder@example.com")).cookie
+    cookies["non-founder"] = (await hq.signUp("someone@example.com")).cookie
+    cookies["signed-out"] = ""
+    await seedItem(hq.db, { repo: "acme/web" })
+  })
+  afterAll(async () => {
+    await hq.close()
+  })
+
+  const send = (as: Caller, method: "GET" | "POST", path: string, body?: unknown) =>
+    harnessFetch(hq.app, cookies[as])(`${BASE}${path}`, {
+      method,
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  const code = async (res: Response) => errorEnvelopeSchema.parse(await res.json()).error.code
+
+  it("get_readiness: a founder reads the strict schema (every check unknown before any result), a non-founder is 403, signed out is 401", async () => {
+    const res = await send("founder", "GET", "/v1/readiness?repo=acme/web")
+    expect(res.status).toBe(200)
+    const body = readinessReply.parse(await res.json())
+    expect(body.repos).toHaveLength(1)
+    expect(body.repos[0]).toMatchObject({ repo: "acme/web", passing: 0, probedAt: null })
+    expect((await send("non-founder", "GET", "/v1/readiness")).status).toBe(403)
+    const out = await send("signed-out", "GET", "/v1/readiness")
+    expect(out.status).toBe(401)
+    expect(await code(out)).toBe("UNAUTHORIZED")
+  })
+
+  it("the three founder writes and their replies: the strict schemas, a non-founder 403, signed out 401", async () => {
+    const attested = await send("founder", "POST", "/v1/readiness/attestations", {
+      repo: "acme/web",
+      checkId: "one_command",
+      note: "ran it",
+    })
+    expect(attested.status).toBe(200)
+    attestedReply.parse(await attested.json())
+    const probe = await send("founder", "POST", "/v1/readiness/probe-requests", {
+      repo: "acme/web",
+    })
+    expect(probe.status).toBe(200)
+    probeRequestedReply.parse(await probe.json())
+    const setup = await send("founder", "POST", "/v1/readiness/setups", {
+      repo: "acme/web",
+      checkId: "e2e_on_production",
+    })
+    expect(setup.status).toBe(200)
+    expect(setupReply.parse(await setup.json())).toMatchObject({
+      started: false,
+      dispatch: "label",
+    })
+    for (const [path, body] of [
+      ["/v1/readiness/attestations", { repo: "acme/web", checkId: "one_command", note: "x" }],
+      ["/v1/readiness/probe-requests", { repo: "acme/web" }],
+      ["/v1/readiness/setups", { repo: "acme/web", checkId: "e2e_on_production" }],
+    ] as const) {
+      expect((await send("non-founder", "POST", path, body)).status, path).toBe(403)
+      const out = await send("signed-out", "POST", path, body)
+      expect(out.status, path).toBe(401)
+    }
+    // a refusal reads as the error envelope, with a code the client maps
+    const conflict = await send("founder", "POST", "/v1/readiness/setups", {
+      repo: "acme/web",
+      checkId: "e2e_on_production",
+    })
+    expect(conflict.status).toBe(409)
+    expect(await code(conflict)).toBe("CONFLICT")
+    const refused = await send("founder", "POST", "/v1/readiness/attestations", {
+      repo: "acme/web",
+      checkId: "e2e_core_journeys",
+      note: "x",
+    })
+    expect(refused.status).toBe(400)
+    expect(await code(refused)).toBe("BAD_REQUEST")
+  })
+
+  it("record_readiness_result: the strict reply, and the read after it shows the check as a probe's", async () => {
+    // a founder's session holds hq_run:update here, so the route can be driven without a key
+    const res = await send("founder", "POST", "/v1/readiness/results", {
+      repo: "acme/web",
+      results: [{ checkId: "preview_deploys", status: "pass", detail: "found", evidence: ["a"] }],
+    })
+    expect(res.status).toBe(200)
+    expect(recordedReply.parse(await res.json())).toEqual({ recorded: 1 })
+    const read = readinessReply.parse(
+      await (await send("founder", "GET", "/v1/readiness?repo=acme/web")).json(),
+    )
+    const check = read.repos[0]?.groups
+      .flatMap((g) => g.checks)
+      .find((c) => c.id === "preview_deploys")
+    expect(check).toMatchObject({
+      status: "pass",
+      source: "probe",
+      finding: "found",
+      evidence: ["a"],
+    })
+    expect(
+      (
+        await send("non-founder", "POST", "/v1/readiness/results", {
+          repo: "acme/web",
+          results: [],
+        })
+      ).status,
+    ).toBe(403)
+  })
+})

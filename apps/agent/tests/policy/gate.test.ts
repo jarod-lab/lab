@@ -1,3 +1,4 @@
+import { FatalError } from "eve/workflow"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest"
 import { createHqClient, type HqClient } from "#lib/hq/client.js"
 import { log } from "#lib/log.js"
@@ -62,11 +63,15 @@ const pause = () => hq.asFounder("POST", "/v1/autonomy/pause", { note: "stand do
 
 describe("PolicyRefusal", () => {
   test("is a FatalError whose message starts with POLICY_REFUSAL_PREFIX", async () => {
-    const { FatalError } = await import("eve/workflow")
     const refusal = new PolicyRefusal("Agents are paused; stop and say so")
     expect(refusal).toBeInstanceOf(FatalError)
     expect(refusal.message.startsWith(POLICY_REFUSAL_PREFIX)).toBe(true)
     expect(POLICY_REFUSAL_PREFIX).toBe("Policy refusal: ")
+    // The platform decides "never retry" with FatalError.is (the name or the inherited fatal flag), not
+    // instanceof: pin the answer it gives for a refusal.
+    const isFatal = Reflect.get(FatalError, "is") as (error: unknown) => boolean
+    expect(isFatal.call(FatalError, refusal)).toBe(true)
+    expect(isFatal.call(FatalError, new Error("plain"))).toBe(false)
   })
 })
 

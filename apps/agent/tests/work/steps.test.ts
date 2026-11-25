@@ -375,8 +375,8 @@ describe("no hq call in a workflow body", () => {
     expect(recordSource.match(/createHqClient\(/g) ?? []).toHaveLength(1)
     expect(attemptsSource).not.toMatch(/createHqClient/)
     expect(sharedSource).not.toMatch(/createHqClient/)
-    // K4 (Phase 5): beginStation builds its client as `const hq = stepHq()` (before the subject check),
-    // so the call sites of the `: stepHq()` form are the other three steps.
+    // K4 (Phase 5): beginStation builds its client as `const client = stepHq()` (before the subject check, then
+    // `hq = client`), so the call sites of the `: stepHq()` form are the other three steps.
     expect([...attemptsSource.matchAll(/: stepHq\(\)/g)]).toHaveLength(3)
     expect([...attemptsSource.matchAll(/= stepHq\(\)/g)]).toHaveLength(1)
   })

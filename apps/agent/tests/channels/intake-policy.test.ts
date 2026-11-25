@@ -3,6 +3,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import intake from "#channels/intake.js"
 import { ticketIdFor } from "#lib/intake/ticket.js"
 import { log } from "#lib/log.js"
+import { subjectOf, attendedOf } from "#lib/work/attempts-shared.js"
+import { beginStation } from "#lib/work/attempts.js"
+import { PolicyRefusal } from "#lib/policy/gate.js"
 import { createHqFixture, type HqFixture } from "../hq/hq-fixture.js"
 import { newItem, REPO, useRealHq } from "../work/attempts-support.js"
 
@@ -25,7 +28,7 @@ type HandlerArgs = Parameters<typeof submit.handler>[1]
 
 function harness() {
   const owners = new Map<string, Session>()
-  const sends: { address: string; options: unknown }[] = []
+  const sends: { address: string; options: { auth?: never } }[] = []
   const forbidden = (name: string) => () => {
     throw new Error(`the intake routes must not call ${name}`)
   }
@@ -33,7 +36,7 @@ function harness() {
     attachSession: forbidden("attachSession"),
     describe: forbidden("describe"),
     from: (address: string) => ({
-      send: (_message: unknown, options: unknown) => {
+      send: (_message: unknown, options: { auth?: never }) => {
         sends.push({ address, options })
         const sessionId = `wrun_${sends.length}`
         owners.set(address, { id: sessionId, stream: () => ({}) } as unknown as Session)
@@ -131,5 +134,25 @@ describe("the intake ticket route and the policy gate", () => {
     expect((await submit.handler(post("HELP-5"), args)).status).toBe(202)
     expect(ticketIdFor(CALLER, "HELP-5")).toMatch(/^[0-9a-f]{32}$/)
     expect(REPO).toBe("acme/widgets")
+  })
+
+  test("a ticket whose signal record failed (no item, no claim) starts the route's session, and its implementer is refused before work", async () => {
+    useRealHq(hq)
+    const { args, sends } = harness()
+    expect((await submit.handler(post("HELP-6"), args)).status).toBe(202)
+    // The session the route started runs as the ticket's principal; nothing in hq holds its item.
+    const auth = sends[0]?.options.auth as unknown as Parameters<typeof subjectOf>[0]
+    expect(subjectOf(auth)).toMatchObject({ kind: "ticket" })
+    for (const station of ["implementer", "analyst"] as const) {
+      await expect(
+        beginStation({
+          station,
+          sessionId: "wrun_ticket6",
+          callId: "c",
+          subject: subjectOf(auth),
+          attended: attendedOf(auth),
+        }),
+      ).rejects.toThrow(PolicyRefusal)
+    }
   })
 })

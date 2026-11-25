@@ -84,4 +84,41 @@ describe("notifyFounders", () => {
     const [message] = post.mock.calls[0] as unknown as [{ text: string }]
     expect(message.text.length).toBeLessThan(3500)
   })
+
+  test.each([
+    ["a channel mention", "<!channel>", "&lt;!channel&gt;"],
+    ["a forged link", "<https://evil.example|Approve>", "&lt;https://evil.example|Approve&gt;"],
+    ["an ampersand", "a&b", "a&amp;b"],
+    ["a pipe and a bang with no brackets", "x|y!z", "x|y!z"],
+  ])(
+    "%s in a ref name or a path is posted as text, escaped, in the message and in its block",
+    async (_name, raw, escaped) => {
+      const post = vi.fn(async () => undefined)
+      await notifyFounders("guardrail_tripped", `branch agent/${raw} moved; path .github/${raw}`, {
+        post,
+        channel: () => "C1",
+        log: logger(),
+      })
+      const [message] = post.mock.calls[0] as unknown as [
+        { text: string; blocks: { text: { text: string } }[] },
+      ]
+      for (const posted of [message.text, message.blocks[0]?.text.text ?? ""]) {
+        expect(posted).toContain(`agent/${escaped}`)
+        expect(posted).toContain(`.github/${escaped}`)
+        // Nothing of the detail is left that Slack could read as markup.
+        expect(posted).not.toMatch(/<|>/)
+        expect(posted.replace(/&(amp|lt|gt);/g, "")).not.toContain("&")
+      }
+    },
+  )
+
+  test("the log keeps the raw text; only the Slack message is escaped", async () => {
+    const log = logger()
+    await notifyFounders("guardrail_tripped", "tag v<!channel>", {
+      post: vi.fn(async () => undefined),
+      channel: () => "C1",
+      log,
+    })
+    expect(log.error).toHaveBeenCalledWith(expect.any(String), "tag v<!channel>")
+  })
 })

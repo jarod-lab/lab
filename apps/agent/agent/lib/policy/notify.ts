@@ -1,6 +1,7 @@
 import { agentEnv } from "@lab/env/agent"
 import { postToSlack } from "../digest/nightly.js"
 import { log } from "../log.js"
+import { escapeMrkdwn } from "../slack/proposal-card.js"
 
 /**
  * The one alert a tripped guardrail has: what `guardPushedBranch` sends when a push moved a refused
@@ -11,7 +12,8 @@ import { log } from "../log.js"
  * nightly digest already reads (`SLACK_DIGEST_CHANNEL_ID`, `postToSlack`, offline-safe through
  * `offlineMode`). No new environment variable and no new Slack permission. This is a fixed alert on
  * a tripped guardrail, not the notification rules of the policy (those stay "Recorded, not
- * enforced"). It never throws: a missing channel or a failed post is logged and returned from.
+ * enforced"). The detail is escaped for Slack mrkdwn (`escapeMrkdwn`): it names refs and paths an
+ * attacker chooses. It never throws: a missing channel or a failed post is logged and returned from.
  */
 
 interface Logger {
@@ -43,7 +45,10 @@ export async function notifyFounders(
 ): Promise<void> {
   const out = deps.log ?? log
   const post = deps.post ?? postToSlack
-  const text = `${event}: ${String(detail).slice(0, DETAIL_CAP)}`
+  // The detail carries names a hijacked implementer chooses (a branch, a tag, a path): Git allows
+  // `<`, `>`, `&` and `|` in them, and Slack reads `<!channel>` and `<https://x|label>` as markup.
+  // Cut it, then escape it, for the message and for its block; the log keeps the raw text.
+  const text = `${event}: ${escapeMrkdwn(String(detail).slice(0, DETAIL_CAP))}`
   safely(() => out.error(`policy: ${event}`, detail))
   try {
     const channel = (

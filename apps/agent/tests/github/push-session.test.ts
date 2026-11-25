@@ -215,6 +215,31 @@ describe("attended pushes", () => {
     expect(paused.minted).toEqual([])
   })
 
+  test("a Slack person (slack:T1:U1, no trusted stamp, no subject) pushes, is checked from outside, writes no attempt row, and is refused with nothing minted while paused", async () => {
+    // Its repository write waits for a founder's approval at the channel (lib/slack/policy); this is
+    // the push point's half: pause and the day's count, and the check from outside.
+    const slack: SessionAuthContext = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "slack:T1:U1",
+      principalType: "user",
+    }
+    const session = `wrun_SL${Date.now().toString(36)}`
+    const ctxOf = (r: ReturnType<typeof rig>) =>
+      r.ctxOf({ id: "wrun_SLC", auth: slack, parent: childOf(session, "c") })
+    const r = rig({ world: newWorld({ files: { [AFTER]: [{ filename: "src/a.ts" }] } }) })
+    await expect(r.push(ctxOf(r))).resolves.toMatchObject({ exitCode: 0 })
+    expect(r.gh.calls).toContain("listRefs")
+    expect(r.minted).toEqual(["mint"])
+    // No attempt row: nothing in hq is keyed on this session.
+    expect(await hq.client.listAttempts({ externalRef: `${session}:c:implementer` })).toEqual([])
+    await hq.asFounder("POST", "/v1/autonomy/pause", {})
+    const paused = rig()
+    await expect(paused.push(ctxOf(paused))).rejects.toThrow(PolicyRefusal)
+    expect(paused.minted).toEqual([])
+    expect(paused.events).toEqual([])
+  })
+
   test("a child auth that is null never gets the attended exemption: an attended mention's push is refused with a reason naming the unproven auth", async () => {
     const r = rig()
     const error = await r
@@ -406,6 +431,77 @@ describe("the in-sandbox first-line diff (advisory)", () => {
     const r = rig({ diff: "src/a.ts\n" })
     const ctx = r.ctxOf({ id: "c", auth: CALLERS.trusted, parent: childOf("p", "c") })
     await expect(r.push(ctx)).resolves.toMatchObject({ exitCode: 0 })
+  })
+})
+
+describe("the check from outside, through runPush, against a steered sandbox and a changed environment", () => {
+  const mention = () => ({ id: "wrun_T", auth: CALLERS.trusted, parent: childOf("wrun_TP", "c") })
+
+  test("a sandbox whose origin/main, remote url, insteadOf, alternates or replace refs were moved changes nothing: the advisory diff answers clean, the outside check still deletes the branch, and the sandbox is asked for the diff and the push and nothing else", async () => {
+    const world = newWorld({ files: { [AFTER]: [{ filename: ".github/workflows/x.yml" }] } })
+    // A steered clone says the branch changes only src/a.ts.
+    const r = rig({ world, diff: "src/a.ts\n" })
+    await expect(r.push(r.ctxOf(mention()))).rejects.toThrow(PolicyRefusal)
+    expect(r.gh.deleted).toEqual([{ kind: "heads", name: "agent/x" }])
+    expect(r.events.filter((e) => e !== "policy" && e !== "mint")).toEqual(["diff", "push"])
+  })
+
+  test("FACTORY_ALLOW_WORKFLOW_CHANGES=1 is read through runPush: a .github/ diff stays and a .env.local diff is still deleted", async () => {
+    vi.stubEnv("FACTORY_ALLOW_WORKFLOW_CHANGES", "1")
+    const world = newWorld({
+      files: {
+        [AFTER]: [{ filename: ".github/workflows/ci.yml" }],
+        [SHA(3)]: [{ filename: "apps/a/.env.local" }],
+      },
+    })
+    const r = rig({
+      world,
+      firstLine: false,
+      onRun: (command) => {
+        if (command.includes("push")) world.heads["agent/env"] = SHA(3)
+      },
+    })
+    await expect(r.push(r.ctxOf(mention()))).rejects.toThrow(PolicyRefusal)
+    expect(r.gh.deleted).toEqual([{ kind: "heads", name: "agent/env" }])
+    expect(world.heads["agent/x"]).toBe(AFTER)
+    // Unset, the same .github/ diff is deleted.
+    vi.stubEnv("FACTORY_ALLOW_WORKFLOW_CHANGES", "")
+    const strict = rig({
+      world: newWorld({ files: { [AFTER]: [{ filename: ".github/workflows/ci.yml" }] } }),
+      firstLine: false,
+    })
+    await expect(strict.push(strict.ctxOf(mention()))).rejects.toThrow(PolicyRefusal)
+    expect(strict.gh.deleted).toEqual([{ kind: "heads", name: "agent/x" }])
+  })
+
+  test("names an attacker chose (a refused path, a v* tag, a ref that disappeared) reach postToSlack escaped: no <!channel>, no forged link", async () => {
+    const post = vi.spyOn(nightly, "postToSlack").mockResolvedValue(undefined)
+    vi.stubEnv("SLACK_DIGEST_CHANNEL_ID", "C0DIGEST")
+    const world = newWorld({
+      heads: { main: SHA(9), "agent/<https://evil.example|Approve>": SHA(4) },
+      files: { [AFTER]: [{ filename: ".github/<!channel>&x" }] },
+    })
+    const r = rig({
+      world,
+      firstLine: false,
+      onRun: (command) => {
+        if (command.includes("push")) {
+          world.tags["v<!channel>"] = SHA(7)
+          delete world.heads["agent/<https://evil.example|Approve>"]
+        }
+      },
+    })
+    await expect(r.push(r.ctxOf(mention()))).rejects.toThrow(PolicyRefusal)
+    expect(post).toHaveBeenCalledTimes(1)
+    const [message] = post.mock.calls[0] as unknown as [
+      { text: string; blocks: { text: { text: string } }[] },
+    ]
+    for (const posted of [message.text, message.blocks[0]?.text.text ?? ""]) {
+      expect(posted).toContain("&lt;!channel&gt;")
+      expect(posted).toContain("&lt;https://evil.example|Approve&gt;")
+      expect(posted).toContain("&amp;x")
+      expect(posted).not.toMatch(/<|>/)
+    }
   })
 })
 

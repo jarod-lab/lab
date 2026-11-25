@@ -506,7 +506,7 @@ describe("hooks never throw and recording never changes a result", () => {
   ]
 
   test.each(failures)(
-    "with hq answering %s, every hook returns its result and throws nothing",
+    "with hq answering %s, no hook throws, the dispatching hooks return null and the others return their result",
     async (_name, fail) => {
       hqOn(fail)
       const labeled = issueEvent("labeled", { labels: [{ name: "agent:build" }] })

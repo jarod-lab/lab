@@ -35,12 +35,20 @@ beforeEach(() => {
   resetTokenScopeMemo()
   vi.stubEnv("FACTORY_TOKEN_FALLBACK", "")
   vi.stubEnv("FACTORY_ALLOW_WORKFLOW_CHANGES", "")
+  // Hermetic: a finding reaches the real notifier, which must never find a channel or a token, and
+  // nothing here may use the network (hq is the fixture's, GitHub is a fake).
+  vi.stubEnv("SLACK_DIGEST_CHANNEL_ID", "")
+  vi.stubEnv("SLACK_BOT_TOKEN", "")
+  vi.stubGlobal("fetch", () => {
+    throw new Error("The network was used: this suite must stay offline.")
+  })
   vi.spyOn(log, "warn").mockImplementation(() => undefined)
   vi.spyOn(log, "error").mockImplementation(() => undefined)
 })
 afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   await hq.asFounder("POST", "/v1/autonomy/resume", {})
 })
 

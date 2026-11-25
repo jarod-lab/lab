@@ -8,6 +8,7 @@ import {
   type WorkItemDetail,
 } from "#lib/hq/client.js"
 import { log } from "#lib/log.js"
+import { PolicyRefusal } from "#lib/policy/gate.js"
 import {
   ATTEMPT_LIMIT_MESSAGE,
   adoptOrStartAttempt,
@@ -20,6 +21,7 @@ import {
   summarizeStation,
 } from "#lib/work/attempts.js"
 import { limitReached } from "#lib/work/attempts-shared.js"
+import { findItem } from "#lib/work/attempts-record.js"
 import { recorderStats, resetRecorderStats } from "#lib/work/recorder.js"
 import { CALLERS } from "../helpers.js"
 import { createHqFixture, type HqFixture } from "../hq/hq-fixture.js"
@@ -106,10 +108,20 @@ describe("the recording rules", () => {
     )
     expect(ci).toMatchObject({ itemId: other.itemId, kind: "fix" })
 
-    // A pull request nobody recorded, and an issue nobody recorded, find no item.
-    expect(await beginStation(callOf("analyst", { kind: "ci_fix", pullNumber: 7999 }))).toBeNull()
-    expect(await beginStation(callOf("analyst", issue(nextIssue())))).toBeNull()
-    expect(await beginStation(callOf("analyst", null))).toBeNull()
+    // A pull request nobody recorded, and an issue nobody recorded, find no item. K4 (Phase 5): an
+    // unattended session whose lookup finds nothing is refused before any work.
+    await expect(
+      beginStation(callOf("analyst", { kind: "ci_fix", pullNumber: 7999 })),
+    ).rejects.toThrow(PolicyRefusal)
+    await expect(beginStation(callOf("analyst", issue(nextIssue())))).rejects.toThrow(PolicyRefusal)
+    // A call with no subject is null only when it is ATTENDED (a person's session): one
+    // check_attempt_start, no write. Unattended with no subject, it is refused.
+    const wire = useRealHq(hq)
+    expect(await beginStation(callOf("analyst", null, { attended: true }))).toBeNull()
+    expect(wire.requests).toEqual(["POST /v1/autonomy/attempt-checks"])
+    await expect(beginStation(callOf("analyst", null, { attended: false }))).rejects.toThrow(
+      PolicyRefusal,
+    )
   })
 
   test("a ticket run finds the item through the attempt its dispatcher claimed (listAttempts by externalRef)", async () => {
@@ -127,9 +139,59 @@ describe("the recording rules", () => {
     )
     // The claimed attempt keeps the dispatcher's key and is adopted: no session prefix is needed.
     expect(record).toMatchObject({ itemId, attemptId: fix.id, kind: "fix" })
+    // K4 (Phase 5, PD 12): a ticket nothing claimed has no item, so its analyst is refused.
+    await expect(
+      beginStation(callOf("analyst", { kind: "ticket", ticketId: "c".repeat(32) })),
+    ).rejects.toThrow(PolicyRefusal)
+  })
+
+  test("findItem tells found, none and failed apart: an item, an empty list and a 500 from listWorkItems or listAttempts, for an issue, a ci_fix and a ticket subject", async () => {
+    const client = () => createHqClient({ baseUrl: "http://hq.test", apiKey: "k" })
+    const { itemId, n } = await newItem(hq)
+    await toReview(hq, itemId, 7301)
+    const ticketId = "d".repeat(32)
+    await toPlan(hq, (await newItem(hq)).itemId)
+    const held = await newItem(hq)
+    await toPlan(hq, held.itemId)
+    await hq.client.startAttempt({
+      itemId: held.itemId,
+      kind: "fix",
+      externalRef: ticketId,
+      attemptLimit: 3,
+    })
+    const found = { kind: "found" } as const
+    expect(await findItem(client(), { subject: issue(n) })).toEqual({ ...found, itemRef: itemId })
+    expect(await findItem(client(), { subject: { kind: "ci_fix", pullNumber: 7301 } })).toEqual({
+      ...found,
+      itemRef: itemId,
+    })
+    expect(await findItem(client(), { subject: { kind: "ticket", ticketId } })).toEqual({
+      ...found,
+      itemRef: held.itemId,
+    })
+    // An empty list is none; so is no subject, without any call.
+    const wire = useRealHq(hq)
+    expect(await findItem(client(), { subject: issue(nextIssue()) })).toEqual({ kind: "none" })
+    expect(await findItem(client(), { subject: { kind: "ci_fix", pullNumber: 7999 } })).toEqual({
+      kind: "none",
+    })
     expect(
-      await beginStation(callOf("analyst", { kind: "ticket", ticketId: "c".repeat(32) })),
-    ).toBeNull()
+      await findItem(client(), { subject: { kind: "ticket", ticketId: "e".repeat(32) } }),
+    ).toEqual({ kind: "none" })
+    wire.requests.length = 0
+    expect(await findItem(client(), { subject: null })).toEqual({ kind: "none" })
+    expect(wire.requests).toEqual([])
+    // A 500 is failed, and counted as a drop.
+    useRealHq(hq, () => "unavailable")
+    resetRecorderStats()
+    for (const subject of [
+      issue(n),
+      { kind: "ci_fix", pullNumber: 7301 },
+      { kind: "ticket", ticketId },
+    ] as const) {
+      expect(await findItem(client(), { subject })).toEqual({ kind: "failed" })
+    }
+    expect(recorderStats()).toMatchObject({ dropped: 3, unavailable: 3 })
   })
 
   test("a station key is <sessionId>:<callId>:<station>", () => {
@@ -330,7 +392,7 @@ describe("adoptOrStartAttempt", () => {
     expect((await detailOf(hq, itemId)).attemptList).toHaveLength(1)
   })
 
-  test("answers ok false with hq_unreachable for a timeout after the inline retry, conflict_other_session for another session's running fix, conflict_limit for fixes at the limit with none running, error for a 400, and beginStation returns null for each", async () => {
+  test("answers ok false with hq_unreachable for a timeout after the inline retry, conflict_other_session for another session's running fix, conflict_limit for fixes at the limit with none running, error for a 400, and beginStation throws PolicyRefusal for each (K4: it returned null)", async () => {
     // hq_unreachable: every request times out.
     const { itemId, n } = await newItem(hq)
     await toPlan(hq, itemId)
@@ -339,7 +401,7 @@ describe("adoptOrStartAttempt", () => {
       ok: false,
       reason: "hq_unreachable",
     })
-    expect(await beginStation(callOf("implementer", issue(n)))).toBeNull()
+    await expect(beginStation(callOf("implementer", issue(n)))).rejects.toThrow(PolicyRefusal)
     expect(recorderStats().unavailable).toBeGreaterThan(0)
     useRealHq(hq)
 
@@ -358,7 +420,7 @@ describe("adoptOrStartAttempt", () => {
       ok: false,
       reason: "conflict_other_session",
     })
-    expect(await beginStation(call)).toBeNull()
+    await expect(beginStation(call)).rejects.toThrow(PolicyRefusal)
     expect(recorderStats()).toMatchObject({ dropped: 1, conflicts: 1 })
     expect(log.warn).toHaveBeenCalledWith(
       "work_record_dropped",
@@ -400,7 +462,9 @@ describe("adoptOrStartAttempt", () => {
       reason: "error",
     })
     resetRecorderStats()
-    expect(await beginStation(tooLong)).toBeNull()
+    // (hq's own 400 on the over-long key already comes at its check_attempt_start, which is
+    // counted as the rejection it is, before the throw.)
+    await expect(beginStation(tooLong)).rejects.toThrow(PolicyRefusal)
     expect(recorderStats()).toMatchObject({ dropped: 1, rejected: 1 })
   })
 
@@ -428,9 +492,11 @@ describe("adoptOrStartAttempt", () => {
     const analyst = await beginStation(callOf("analyst", issue(n)))
     expect(analyst).not.toBeNull()
     resetRecorderStats()
-    expect(
-      await beginStation(callOf("implementer", issue(n), { callId: "call-2", attemptLimit: 3 })),
-    ).toBeNull()
+    // K4 (Phase 5): the implementer's reservation is refused, the drop counted first; the
+    // reviewer, which reserves nothing, is still a counted null.
+    await expect(
+      beginStation(callOf("implementer", issue(n), { callId: "call-2", attemptLimit: 3 })),
+    ).rejects.toThrow(PolicyRefusal)
     expect(await beginStation(callOf("reviewer", issue(n), { callId: "call-3" }))).toBeNull()
     expect((await detailOf(hq, itemId)).attemptList).toHaveLength(1)
     expect(recorderStats().dropped).toBe(2)
@@ -482,8 +548,10 @@ describe("the attempt limit", () => {
     )
     expect((await detailOf(hq, spent.itemId)).attempts).toMatchObject({ used: 3, limit: 3 })
 
-    // The analyst is not held to the fix limit, and a reviewer adopts nothing there.
-    expect(await beginStation(callOf("reviewer", issue(spent.n)))).toBeNull()
+    // The analyst is not held to the fix limit. K4 (Phase 5): a reviewer on the spent item (3 of
+    // 3 used, no fix running) is refused by hq's own item_attempts (check_attempt_start picks
+    // agent_start for a reviewer with no running fix), where it used to adopt nothing and return null.
+    await expect(beginStation(callOf("reviewer", issue(spent.n)))).rejects.toThrow(PolicyRefusal)
 
     // At the limit with the third fix still running: the running fix is adopted.
     const running = await newItem(hq)
@@ -496,12 +564,13 @@ describe("the attempt limit", () => {
     const adopted = await beginStation(callOf("implementer", issue(running.n), { attemptLimit: 3 }))
     expect(adopted).toEqual(third)
 
-    // Any other CONFLICT (a fix from triage) is counted and does not throw.
+    // Any other CONFLICT (a fix from triage) is counted, and from Phase 5 the implementer's
+    // reservation that could not be made throws PolicyRefusal (K4); the drop is still counted once.
     const triage = await newItem(hq)
     resetRecorderStats()
-    expect(
-      await beginStation(callOf("implementer", issue(triage.n), { attemptLimit: 3 })),
-    ).toBeNull()
+    await expect(
+      beginStation(callOf("implementer", issue(triage.n), { attemptLimit: 3 })),
+    ).rejects.toThrow(PolicyRefusal)
     expect(recorderStats().dropped).toBe(1)
   })
 
@@ -628,11 +697,13 @@ describe("the attempt limit", () => {
 })
 
 describe("recording never fails or retries a build", () => {
-  test("with HQ_BASE_URL unset every step records nothing and nothing throws", async () => {
+  test("with HQ_BASE_URL unset every step records nothing and nothing throws (beginStation refuses, K4)", async () => {
     vi.unstubAllEnvs()
     vi.stubEnv("HQ_BASE_URL", "")
     vi.stubEnv("HQ_AGENT_API_KEY", "")
-    expect(await beginStation(callOf("analyst", issue(1)))).toBeNull()
+    // K4 (Phase 5): an unconfigured hq fails closed for a station (the gate cannot ask), where it
+    // used to record nothing and run. endStation and failStation still never throw.
+    await expect(beginStation(callOf("analyst", issue(1)))).rejects.toThrow(PolicyRefusal)
     const record = { itemId: "i", attemptId: "a", kind: "fix" as const, key: "s:c:implementer" }
     await expect(
       endStation(record, summarizeStation("reviewer", { verdict: "approve" })),

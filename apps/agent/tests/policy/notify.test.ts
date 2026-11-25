@@ -1,0 +1,87 @@
+import { afterEach, describe, expect, test, vi } from "vitest"
+import { notifyFounders } from "#lib/policy/notify.js"
+
+/**
+ * `notifyFounders` is the one alert a tripped guardrail has: a log line first, always, then a Slack
+ * post to the channel the digest already reads. It never throws.
+ */
+const logger = () => ({ error: vi.fn(), warn: vi.fn() })
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe("notifyFounders", () => {
+  test("logs at error level first, then posts once to the digest channel with the event and the detail", async () => {
+    const log = logger()
+    const order: string[] = []
+    log.error.mockImplementation(() => order.push("log"))
+    const post = vi.fn(async () => {
+      order.push("post")
+    })
+    await notifyFounders("guardrail_tripped", "branch agent/x moved to abc123 on main", {
+      post,
+      channel: () => "C0DIGEST",
+      log,
+    })
+    expect(order).toEqual(["log", "post"])
+    expect(post).toHaveBeenCalledTimes(1)
+    const [message] = post.mock.calls[0] as unknown as [{ channel: string; text: string }]
+    expect(message.channel).toBe("C0DIGEST")
+    expect(message.text).toContain("guardrail_tripped")
+    expect(message.text).toContain("agent/x")
+    expect(message.text).toContain("abc123")
+  })
+
+  test("with no channel set the finding is only logged, and it does not throw", async () => {
+    const log = logger()
+    const post = vi.fn()
+    await expect(
+      notifyFounders("guardrail_tripped", "d", { post, channel: () => undefined, log }),
+    ).resolves.toBeUndefined()
+    expect(post).not.toHaveBeenCalled()
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/could not be sent/i),
+      expect.anything(),
+    )
+  })
+
+  test("a Slack post that throws is logged and swallowed", async () => {
+    const log = logger()
+    const post = vi.fn(async () => {
+      throw new Error("slack down")
+    })
+    await expect(
+      notifyFounders("guardrail_tripped", "d", { post, channel: () => "C1", log }),
+    ).resolves.toBeUndefined()
+    expect(log.warn).toHaveBeenCalled()
+  })
+
+  test("a logger that throws still lets the post go ahead, and nothing throws", async () => {
+    const post = vi.fn(async () => undefined)
+    const log = {
+      error: () => {
+        throw new Error("logger")
+      },
+      warn: () => {
+        throw new Error("logger")
+      },
+    }
+    await expect(
+      notifyFounders("guardrail_tripped", "d", { post, channel: () => "C1", log }),
+    ).resolves.toBeUndefined()
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  test("a detail is cut so one alert cannot be a wall of text", async () => {
+    const post = vi.fn(async () => undefined)
+    await notifyFounders("guardrail_tripped", "x".repeat(10_000), {
+      post,
+      channel: () => "C1",
+      log: logger(),
+    })
+    const [message] = post.mock.calls[0] as unknown as [{ text: string }]
+    expect(message.text.length).toBeLessThan(3500)
+  })
+})

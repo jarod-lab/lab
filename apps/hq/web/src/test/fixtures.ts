@@ -34,6 +34,10 @@ export function proposalFixture(overrides: Partial<Proposal> = {}): Proposal {
   }
 }
 
+// hq's get_factory_status always sends `autonomy` (A4). factoryStatusSchema learns the key in A10;
+// until then it is spread in from here so the fixture stays what real hq returns, value for value.
+const KILL_SWITCH = { autonomy: { paused: false } }
+
 /** The factory at rest: three runners, one run on Eve, 38% of a $10 cap spent. */
 export function factoryStatusFixture(overrides: Partial<FactoryStatus> = {}): FactoryStatus {
   return {
@@ -53,6 +57,7 @@ export function factoryStatusFixture(overrides: Partial<FactoryStatus> = {}): Fa
       remainingUsd: 6.2,
     },
     work: { inFlight: 0, needsYou: 0, pendingMergeApprovals: 0, openQuestions: 0 },
+    ...KILL_SWITCH,
     ...overrides,
   }
 }

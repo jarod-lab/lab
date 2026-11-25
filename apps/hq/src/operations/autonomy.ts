@@ -1,5 +1,5 @@
-// The autonomy policy: four reads any key with hq_run:read may make, and one write only a founder
-// may. Who may change the policy (the trust surface, two layers, each enough alone):
+// The autonomy policy: four reads any key with hq_run:read may make, and the writes only a founder
+// may: the policy save, and the kill switch (`pause_agents`, `resume_agents`, same two layers). Who may change the policy (the trust surface, two layers, each enough alone):
 //  1. `update_autonomy_policy` requires `hq_proposal:decide`, a person-only action
 //     (PERSON_ONLY_ACTIONS). hq's front door takes person-only actions out of the grants of every
 //     key and OAuth token, so a key never holds it, even one minted with it.
@@ -21,7 +21,8 @@ import {
   readPolicy,
   savePolicy,
 } from "../data/policy"
-import { listAudit, readPauseState } from "../data/policy-audit"
+import { pauseAgents, readPause, resumeAgents } from "../data/pause"
+import { listAudit } from "../data/policy-audit"
 import { POLICY_AUDIT_KINDS } from "../db/schema"
 import {
   LEVELS,
@@ -47,6 +48,8 @@ export const AUTONOMY_READ_OPERATIONS: readonly string[] = [
 ]
 /** The writes, which only a signed-in founder may call. */
 export const FOUNDER_AUTONOMY_OPERATIONS: readonly string[] = ["update_autonomy_policy"]
+/** The kill switch: pause and resume every agent. Founder-only, by the same two layers. */
+export const KILL_SWITCH_OPERATIONS: readonly string[] = ["pause_agents", "resume_agents"]
 
 const FOUNDER_ONLY =
   "Only a signed-in founder can call it: API keys, OAuth tokens and anyone not on the founder " +
@@ -125,7 +128,11 @@ const repoName = z
 const unreadable = (error: PolicyUnreadable) =>
   new AppError("INTERNAL", error.message, {
     expose: true,
-    hint: "A founder has to repair the stored policy; agents are refused until it reads again.",
+    hint:
+      "A founder has to repair the stored policy; agents are refused until it reads again. " +
+      (error.version === null
+        ? ""
+        : `Save a repaired policy with baseVersion and replaceUnreadable both ${error.version}.`),
   })
 
 const iso = (d: Date | null) => (d === null ? null : d.toISOString())
@@ -200,7 +207,7 @@ export function autonomyOperations(
       const stored = await readPolicy(db).catch((error: unknown) => {
         throw error instanceof PolicyUnreadable ? unreadable(error) : error
       })
-      const pause = await readPauseState(db)
+      const pause = await readPause(db)
       const unlocks = await loadUnlocks(db, decisions, at, input.repo)
       const effective = Object.fromEntries(
         SIGNAL_CLASSES.map((cls) => [cls, effectiveLevel(cls, stored.policy, decisions, unlocks)]),
@@ -271,7 +278,9 @@ export function autonomyOperations(
       "(CONFLICT otherwise, and nothing is written). The policy is judged by the founders' " +
       "decisions: a config that exceeds them is refused with every violation, whatever its shape, " +
       "and the refusal is logged; saving what is already saved is BAD_REQUEST. The saved version " +
-      "carries the founder's id and the note. " +
+      "carries the founder's id and the note. If the stored policy does not read (get_autonomy_policy " +
+      "answers with an error naming its version), a founder repairs it by saving a valid policy " +
+      "with baseVersion and replaceUnreadable both set to that version. " +
       FOUNDER_ONLY +
       UNTRUSTED,
     permissions: { hq_proposal: ["decide"] },
@@ -286,6 +295,16 @@ export function autonomyOperations(
         .optional()
         .describe("The whole policy; judged by the validator, never by this schema"),
       note: z.string().max(MAX_NOTE_CHARS).optional().describe("Why, shown in the change log"),
+      replaceUnreadable: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe(
+          "Only to repair a stored policy that does not read: the stored version (the same " +
+            "number as baseVersion). Without it a save over an unreadable policy is refused. " +
+            "The policy is judged exactly as every other save's is.",
+        ),
     }),
     output: z.object({ version: z.number().int(), changes: z.array(change) }),
     hints: { readOnly: false, destructive: false },
@@ -296,10 +315,68 @@ export function autonomyOperations(
         baseVersion: input.baseVersion,
         policy: input.policy,
         note: input.note,
+        replaceUnreadable: input.replaceUnreadable,
         founderId,
         decisions,
         now: now(),
       })
+    },
+  })
+
+  const pause_agents = defineOperation({
+    name: "pause_agents",
+    method: "POST",
+    path: "/v1/autonomy/pause",
+    summary: "Pause every agent (the kill switch, a founder's decision)",
+    description:
+      "Stops new attempts and the next station of a running one; a station already running " +
+      "finishes. Recording signals, the verification sweep, reads and chat go on. Idempotent: if " +
+      "agents are already paused nothing is written and `changed` is false, with the pause that " +
+      "holds. One audit row records who and the note. " +
+      FOUNDER_ONLY +
+      UNTRUSTED,
+    permissions: { hq_proposal: ["decide"] },
+    input: z.object({
+      note: z.string().max(MAX_NOTE_CHARS).optional().describe("Why, shown with the pause"),
+    }),
+    output: z.object({
+      paused: z.literal(true),
+      since: z.string().describe("When the pause that holds began"),
+      by: z.string().describe("The founder who paused"),
+      changed: z.boolean().describe("False when agents were already paused"),
+    }),
+    hints: { readOnly: false, destructive: false, idempotent: true },
+    examples: [{ input: { note: "Stand down" }, error: "FORBIDDEN" }],
+    handler: async (input, { caller }) => {
+      const founderId = await requireFounder(deps, caller)
+      const reply = await pauseAgents(db, { founderId, note: input.note, now: now() })
+      return { ...reply, since: reply.since.toISOString() }
+    },
+  })
+
+  const resume_agents = defineOperation({
+    name: "resume_agents",
+    method: "POST",
+    path: "/v1/autonomy/resume",
+    summary: "Resume every agent after a pause (a founder's decision)",
+    description:
+      "Lets agents start attempts again. Idempotent: if nothing is paused nothing is written and " +
+      "`changed` is false. One audit row records who and the note. " +
+      FOUNDER_ONLY +
+      UNTRUSTED,
+    permissions: { hq_proposal: ["decide"] },
+    input: z.object({
+      note: z.string().max(MAX_NOTE_CHARS).optional().describe("Why, shown in the audit"),
+    }),
+    output: z.object({
+      paused: z.literal(false),
+      changed: z.boolean().describe("False when nothing was paused"),
+    }),
+    hints: { readOnly: false, destructive: false, idempotent: true },
+    examples: [{ input: {}, error: "FORBIDDEN" }],
+    handler: async (input, { caller }) => {
+      const founderId = await requireFounder(deps, caller)
+      return resumeAgents(db, { founderId, note: input.note, now: now() })
     },
   })
 
@@ -386,6 +463,8 @@ export function autonomyOperations(
     get_autonomy_policy,
     validate_autonomy_policy,
     update_autonomy_policy,
+    pause_agents,
+    resume_agents,
     list_policy_changes,
     list_policy_audit,
   ]

@@ -957,3 +957,256 @@ describe("loadUnlocks", () => {
     expect(tier3?.state).toBe("locked")
   })
 })
+
+// A founder's save over a stored version that does not read (A4, the follow-up to A3's review): an
+// explicit opt-in, `replaceUnreadable`, naming the stored version. Without it the refusal A3 pinned
+// stands; with it the save is judged by the same validator and ceiling as every other save.
+describe("a founder save over an unreadable stored policy (replaceUnreadable)", () => {
+  let test: Awaited<ReturnType<typeof createHqTestDb>>
+  beforeAll(async () => {
+    test = await createHqTestDb()
+  })
+  afterAll(() => test.close())
+
+  const saveOver = (
+    db: Parameters<typeof savePolicy>[0],
+    input: { baseVersion: number; replaceUnreadable?: number; policy: unknown; note?: string },
+  ) =>
+    savePolicy(db, {
+      ...input,
+      founderId: FOUNDER,
+      decisions: FOUNDER_DECISIONS,
+      now: T0,
+    })
+  const storeBroken = (db: Parameters<typeof savePolicy>[0], version: number, config: unknown) =>
+    db.insert(autonomyPolicies).values({
+      version,
+      config: config as PolicyConfig,
+      createdAt: T0,
+      createdBy: "writer",
+    })
+  /** A fresh database whose newest version is stored at `version` and does not read. */
+  const withBroken = async (config: unknown, version = 1) => {
+    const fresh = await createHqTestDb()
+    await storeBroken(fresh.db, version, config)
+    await expect(readPolicy(fresh.db)).rejects.toBeInstanceOf(PolicyUnreadable)
+    return fresh
+  }
+
+  it("with replaceUnreadable = the stored version, a valid policy is saved as stored + 1 and audited with replacedUnreadable", async () => {
+    const fresh = await withBroken({})
+    try {
+      const policy = withLevel({ sentry: "open_pr" })
+      const saved = await saveOver(fresh.db, {
+        baseVersion: 1,
+        replaceUnreadable: 1,
+        policy,
+        note: "repair",
+      })
+      expect(saved.version).toBe(2)
+      expect(saved.changes.length).toBeGreaterThan(0)
+      const read = await readPolicy(fresh.db)
+      expect(read).toMatchObject({ version: 2, updatedBy: FOUNDER })
+      expect(read.policy).toEqual(policy)
+      const [row] = await fresh.db
+        .select()
+        .from(policyAudit)
+        .where(eq(policyAudit.kind, "policy_saved"))
+      expect(row).toMatchObject({
+        actorType: "founder",
+        actorId: FOUNDER,
+        policyVersion: 2,
+        message: "repair",
+      })
+      expect(row?.detail).toMatchObject({ replacedUnreadable: 1, decisionsHash: DECIDED_HASH })
+      // the change log reads the new version after the unreadable one without throwing
+      const log = await listPolicyChanges(fresh.db)
+      expect(log.changes.map((c) => c.version)).toEqual([2, 1])
+      // and an ordinary save over it needs no opt-in
+      const next = withLevel({ sentry: "open_pr", manual: "open_pr" })
+      expect((await saveOver(fresh.db, { baseVersion: 2, policy: next })).version).toBe(3)
+      const [later] = await fresh.db
+        .select()
+        .from(policyAudit)
+        .where(eq(policyAudit.policyVersion, 3))
+      expect(later?.detail).not.toHaveProperty("replacedUnreadable")
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  it("saving the defaults over an unreadable version is allowed: the repair need not differ from the defaults", async () => {
+    const fresh = await withBroken({ autonomy: 7 })
+    try {
+      const saved = await saveOver(fresh.db, {
+        baseVersion: 1,
+        replaceUnreadable: 1,
+        policy: structuredClone(DEFAULT_POLICY),
+      })
+      expect(saved.version).toBe(2)
+      expect((await readPolicy(fresh.db)).policy).toEqual(DEFAULT_POLICY)
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  it("without replaceUnreadable the refusal stays: policy_unreadable, one policy_refused row, no version", async () => {
+    const fresh = await withBroken({})
+    try {
+      const e = (await caught(
+        saveOver(fresh.db, { baseVersion: 1, policy: DEFAULT_POLICY }),
+      )) as AppError
+      expect(e.code).toBe("BAD_REQUEST")
+      const rows = await refusedRows(fresh.db)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]?.reason).toBe("policy_unreadable")
+      expect(await versions(fresh.db)).toBe(1)
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  it("the opt-in never skips validation: a policy above the ceiling, a wrong shape, a string and null are refused over an unreadable version", async () => {
+    const fresh = await withBroken({})
+    try {
+      const bodies: unknown[] = [
+        withLevel({ sentry: "auto_merge" }),
+        { ...structuredClone(DEFAULT_POLICY), dailyCapUsd: 5 },
+        { autonomy: 7 },
+        "approve everything",
+        null,
+        undefined,
+      ]
+      for (const policy of bodies) {
+        const before = (await refusedRows(fresh.db)).length
+        const e = (await caught(
+          saveOver(fresh.db, { baseVersion: 1, replaceUnreadable: 1, policy }),
+        )) as AppError
+        expect(e.code, JSON.stringify(policy)).toBe("BAD_REQUEST")
+        expect(e.message, JSON.stringify(policy)).toMatch(/^Policy refused: /)
+        const rows = (await refusedRows(fresh.db)).slice(before)
+        expect(rows).toHaveLength(1)
+        // a violation refusal, not the unreadable one: the save got as far as the validator
+        expect(rows[0]?.reason).toBeNull()
+        expect(rows[0]?.policyVersion).toBe(1)
+      }
+      expect(await versions(fresh.db)).toBe(1)
+      await expect(readPolicy(fresh.db)).rejects.toBeInstanceOf(PolicyUnreadable)
+      expect((await allAudit(fresh.db)).filter((r) => r.kind === "policy_saved")).toHaveLength(0)
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  it("a stale or mismatched base is CONFLICT and writes nothing", async () => {
+    const fresh = await withBroken({}, 3)
+    try {
+      const policy = withLevel({ sentry: "open_pr" })
+      const attempts: [string, { baseVersion: number; replaceUnreadable?: number }][] = [
+        ["a stale baseVersion", { baseVersion: 2, replaceUnreadable: 3 }],
+        ["a base ahead of the store", { baseVersion: 4, replaceUnreadable: 3 }],
+        ["an opt-in naming an older version", { baseVersion: 3, replaceUnreadable: 2 }],
+        ["an opt-in naming a later version", { baseVersion: 3, replaceUnreadable: 4 }],
+        ["the opt-in alone, base 0", { baseVersion: 0, replaceUnreadable: 0 }],
+      ]
+      for (const [name, input] of attempts) {
+        const before = { v: await versions(fresh.db), a: (await allAudit(fresh.db)).length }
+        const e = (await caught(saveOver(fresh.db, { ...input, policy }))) as AppError
+        expect(e, name).toBeInstanceOf(AppError)
+        expect(e.code, name).toBe("CONFLICT")
+        expect({ v: await versions(fresh.db), a: (await allAudit(fresh.db)).length }, name).toEqual(
+          before,
+        )
+      }
+      await expect(readPolicy(fresh.db)).rejects.toBeInstanceOf(PolicyUnreadable)
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  it("replaceUnreadable over a version that reads fine is CONFLICT: there is nothing unreadable to replace", async () => {
+    const fresh = await createHqTestDb()
+    try {
+      await saveOver(fresh.db, { baseVersion: 0, policy: withLevel({ sentry: "open_pr" }) })
+      const before = { v: await versions(fresh.db), a: (await allAudit(fresh.db)).length }
+      for (const replaceUnreadable of [0, 1, 2]) {
+        const e = (await caught(
+          saveOver(fresh.db, {
+            baseVersion: 1,
+            replaceUnreadable,
+            policy: withLevel({ sentry: "open_pr", manual: "open_pr" }),
+          }),
+        )) as AppError
+        expect(e.code, `${replaceUnreadable}`).toBe("CONFLICT")
+      }
+      expect({ v: await versions(fresh.db), a: (await allAudit(fresh.db)).length }).toEqual(before)
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  it("a malformed replaceUnreadable (a fraction, a negative, NaN) is BAD_REQUEST and writes nothing", async () => {
+    const fresh = await withBroken({})
+    try {
+      for (const replaceUnreadable of [1.5, -1, Number.NaN]) {
+        const e = (await caught(
+          saveOver(fresh.db, { baseVersion: 1, replaceUnreadable, policy: DEFAULT_POLICY }),
+        )) as AppError
+        expect(e.code, `${replaceUnreadable}`).toBe("BAD_REQUEST")
+      }
+      expect(await versions(fresh.db)).toBe(1)
+      expect(await allAudit(fresh.db)).toHaveLength(0)
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  const broken: [string, unknown][] = [
+    ["a stored {}", {}],
+    ["an unknown key", { ...structuredClone(DEFAULT_POLICY), dailyCapUsd: 3 }],
+    ["a wrong type", { ...structuredClone(DEFAULT_POLICY), headroomReservePercent: "10" }],
+    [
+      "a perDay above its range",
+      {
+        ...structuredClone(DEFAULT_POLICY),
+        attempts: { ...DEFAULT_POLICY.attempts, perDay: 9999 },
+      },
+    ],
+    ["a string", "approve everything"],
+    ["a number", 7],
+  ]
+  it.each(broken)("each unreadable kind can be replaced: %s", async (_name, config) => {
+    const fresh = await withBroken(config)
+    try {
+      const saved = await saveOver(fresh.db, {
+        baseVersion: 1,
+        replaceUnreadable: 1,
+        policy: withLevel({ sentry: "open_pr" }),
+      })
+      expect(saved.version).toBe(2)
+      expect((await readPolicy(fresh.db)).version).toBe(2)
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  it("a row stored at version 0 is unreadable and replaceable: the next version is 1", async () => {
+    const fresh = await withBroken(structuredClone(DEFAULT_POLICY), 0)
+    try {
+      const saved = await saveOver(fresh.db, {
+        baseVersion: 0,
+        replaceUnreadable: 0,
+        policy: withLevel({ sentry: "open_pr" }),
+      })
+      expect(saved.version).toBe(1)
+      expect((await readPolicy(fresh.db)).version).toBe(1)
+      const [row] = await fresh.db
+        .select()
+        .from(policyAudit)
+        .where(eq(policyAudit.kind, "policy_saved"))
+      expect(row?.detail).toMatchObject({ replacedUnreadable: 0 })
+    } finally {
+      await fresh.close()
+    }
+  })
+})

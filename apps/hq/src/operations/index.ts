@@ -7,6 +7,7 @@ import { enforceOperations } from "./enforce"
 import { entryOperations } from "./entries"
 import { policyOperations } from "./policy"
 import { proposalOperations } from "./proposals"
+import { readinessOperations } from "./readiness"
 import { runOperations } from "./runs"
 import { defineOperation, type HqDeps } from "./shared"
 import { spendOperations } from "./spend"
@@ -50,6 +51,7 @@ export function createHqOperations(deps: HqDeps) {
     ...entryOperations(deps),
     ...policyOperations(deps),
     ...proposalOperations(deps),
+    ...readinessOperations(deps),
     ...runOperations(deps),
     ...spendOperations(deps),
     ...statusOperations(deps),

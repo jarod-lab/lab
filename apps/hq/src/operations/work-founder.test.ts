@@ -1012,7 +1012,10 @@ describe("the founder operations of the work pipeline (real Postgres via PGlite)
         expect(await h.db.select().from(attempts)).toEqual([])
       }
       expect(requestSpy).not.toHaveBeenCalled()
-      // by source: requestAttempt is called from this operation file and from no other
+      // by source: requestAttempt is called from this operation file and from no other, except the
+      // claim branch of requestSetup in data/readiness.ts (A7, Task 7: a founder's setup request asks
+      // for an investigation in claim mode only, on the root db after its own commit; a test in
+      // data/readiness.test.ts proves label mode never reaches it)
       const root = join(__dirname, "..")
       const callers: string[] = []
       const walk = (dir: string) => {
@@ -1028,7 +1031,7 @@ describe("the founder operations of the work pipeline (real Postgres via PGlite)
         }
       }
       walk(root)
-      expect(callers.sort()).toEqual(["attempts.ts", "work-founder.ts"])
+      expect(callers.sort()).toEqual(["attempts.ts", "readiness.ts", "work-founder.ts"])
     })
   })
 

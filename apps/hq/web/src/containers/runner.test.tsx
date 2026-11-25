@@ -143,11 +143,15 @@ describe("the Runner and policy screen", () => {
     ).toBe("62")
   })
 
-  it("'Pause all agents' appears on no route", async () => {
+  it("'Pause all agents' is on Work and on none of Digest, Approvals, Readiness or Runner yet", async () => {
+    // K4: Phase 4 asserted it appeared on no route. Task 10 puts it on Work (work.test.tsx proves
+    // that half), so this one keeps the other routes honest. Runner hosts the control in Task 11:
+    // that node flips the "/app/runner" entry here (and runner-page.test.tsx's page-level one).
     const ready: Record<string, (app: Awaited<ReturnType<typeof renderApp>>) => Promise<unknown>> =
       {
         "/app/digest": (app) => app.findByRole("heading", { level: 1, name: "Digest" }),
         "/app/approvals": (app) => app.findByRole("heading", { level: 1, name: "Approvals" }),
+        "/app/readiness": (app) => app.findByRole("heading", { level: 1, name: "Readiness" }),
         "/app/runner": (app) => app.findByRole("heading", { name: "Approval rules today" }),
       }
     for (const [path, wait] of Object.entries(ready)) {

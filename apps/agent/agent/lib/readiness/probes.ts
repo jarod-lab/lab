@@ -224,15 +224,14 @@ async function readWorkflows(gh: ReadinessGitHub): Promise<{ name: string; text:
   return out
 }
 
-/** The workflow text without its comment lines (a commented-out `schedule:` is no schedule). */
+/** The workflow text without its comment lines (a commented-out command is no command). */
 const withoutComments = (text: string): string =>
   text
     .split("\n")
     .filter((line) => !/^\s*#/.test(line))
     .join("\n")
 
-const hasScheduleTrigger = (text: string): boolean =>
-  /^[ \t]*schedule[ \t]*:/m.test(withoutComments(text))
+const hasScheduleTrigger = (text: string): boolean => /^[ \t]*schedule[ \t]*:/m.test(text)
 
 const E2E_COMMAND = /e2e|playwright|cypress/i
 
@@ -452,7 +451,7 @@ export const probeE2eCoreJourneys: Probe = guarded("e2e_core_journeys", async (g
 /** `e2e_on_production`: a scheduled workflow running the e2e suite, with a success in 7 days. */
 export const probeE2eOnProduction: Probe = guarded("e2e_on_production", async (gh, _repo, now) => {
   const scheduled = (await readWorkflows(gh)).filter(
-    ({ text }) => hasScheduleTrigger(text) && E2E_COMMAND.test(text),
+    ({ text }) => hasScheduleTrigger(text) && E2E_COMMAND.test(withoutComments(text)),
   )
   if (scheduled.length === 0) {
     return notFound("e2e_on_production")

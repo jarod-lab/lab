@@ -232,6 +232,19 @@ describe("e2e_on_production passes, is partial and is not found on fixtures", ()
     }
   })
 
+  test("an e2e command or a sentry upload that appears only in a comment is not a command", async () => {
+    const commented =
+      "on:\n  schedule:\n    - cron: '0 3 * * *'\njobs:\n  t:\n    steps:\n      # - run: pnpm e2e\n      - run: echo hi\n"
+    expect(
+      await run({ files: { ".github/workflows/cron.yml": commented } }, probeE2eOnProduction),
+    ).toMatchObject({ status: "partial", detail: NOT_FOUND })
+    const sentry =
+      "jobs:\n  r:\n    steps:\n      # - run: sentry-cli sourcemaps upload dist\n      - run: echo hi\n"
+    expect(
+      await run({ files: { ".github/workflows/r.yml": sentry } }, probeSourceMaps),
+    ).toMatchObject({ status: "partial", detail: NOT_FOUND })
+  })
+
   test("it reads the scheduled runs of the workflow it found, and only those", async () => {
     const { gh, fake } = ghOver(state([{ at: ago(2), conclusion: "success" }]))
     await probeE2eOnProduction(gh, REPO, NOW)

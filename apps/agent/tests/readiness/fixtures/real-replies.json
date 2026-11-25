@@ -1,0 +1,215 @@
+{
+  "recordedFrom": "GET repos/jarod-lab/lab on 2026-11-25, read only, operator gh credentials; user objects, repository objects and head_commit removed from runs; directory listings cut to their first entries",
+  "contentsFile": {
+    "name": "package.json",
+    "path": "package.json",
+    "sha": "5283e330a52192bdf5eb187a5f6b99e225af6327",
+    "size": 1553,
+    "url": "https://api.github.com/repos/jarod-lab/lab/contents/package.json?ref=main",
+    "html_url": "https://github.com/jarod-lab/lab/blob/main/package.json",
+    "git_url": "https://api.github.com/repos/jarod-lab/lab/git/blobs/5283e330a52192bdf5eb187a5f6b99e225af6327",
+    "download_url": "https://raw.githubusercontent.com/jarod-lab/lab/main/package.json",
+    "type": "file",
+    "content": "ewogICJuYW1lIjogImxhYiIsCiAgInByaXZhdGUiOiB0cnVlLAogICJwYWNr\nYWdlTWFuYWdlciI6ICJwbnBtQDEyLjE1LjAiLAogICJzY3JpcHRzIjogewog\nICAgImRldiI6ICJwb3J0bGVzcyIsCiAgICAiYnVpbGQiOiAidHVyYm8gcnVu\nIGJ1aWxkIiwKICAgICJsaW50IjogInR1cmJvIHJ1biBsaW50IiwKICAgICJ0\neXBlY2hlY2siOiAidHVyYm8gcnVuIHR5cGVjaGVjayIsCiAgICAidGVzdCI6\nICJ0dXJibyBydW4gdGVzdCIsCiAgICAiZTJlIjogImUyZSBydW4gLS10YXJn\nZXQgZGVza3RvcCxwaG9uZSIsCiAgICAiZTJlOmhxIjogImUyZSBydW4gZTJl\nL2hxLXNtb2tlLmUyZS50cyBlMmUvaHEtYnJhaW4tYXBpLmUyZS50cyBlMmUv\naHEtYWRtaW4uZTJlLnRzIC0tdGFyZ2V0IGhxIiwKICAgICJlMmU6c2xhY2si\nOiAiZTJlIHJ1biBlMmUvc2xhY2stYWN0aW9ucy5lMmUudHMgLS10YXJnZXQg\nc2xhY2siLAogICAgImhxOnByZWRlcGxveSI6ICJwbnBtIC0tZmlsdGVyIEBs\nYWIvaHEgcHJlZGVwbG95IiwKICAgICJiYXNlbGluZSI6ICJiYXNlbGluZSBz\nY2FuIC4iLAogICAgImZvcm1hdCI6ICJiaW9tZSBmb3JtYXQgLS13cml0ZSAu\nIiwKICAgICJ0ZXN0OmNvdmVyYWdlIjogInR1cmJvIHJ1biB0ZXN0OmNvdmVy\nYWdlIiwKICAgICJmb3JtYXQ6Y2hlY2siOiAiYmlvbWUgZm9ybWF0IC4iLAog\nICAgInByZXBhcmUiOiAibGVmdGhvb2sgaW5zdGFsbCIsCiAgICAic3Rvcnli\nb29rIjogInBucG0gLS1maWx0ZXIgQGxhYi91aSBzdG9yeWJvb2siLAogICAg\nInN0b3JpZXMiOiAibm9kZSBzY3JpcHRzL2dlbmVyYXRlLXN0b3JpZXMubWpz\nIiwKICAgICJ3dCI6ICJub2RlIHNjcmlwdHMvd29ya3RyZWUubWpzIiwKICAg\nICJmbGFncyI6ICJwbnBtIC0tZmlsdGVyIEBsYWIvYXBpLWFwcCBleGVjIHRz\neCAuLi8uLi9zY3JpcHRzL2ZsYWdzLm1qcyIKICB9LAogICJkZXZEZXBlbmRl\nbmNpZXMiOiB7CiAgICAiQGJpb21lanMvYmlvbWUiOiAiXjIuMC4wIiwKICAg\nICJAY29tbWl0bGludC9jbGkiOiAiXjIxLjIuMyIsCiAgICAiQGNvbW1pdGxp\nbnQvY29uZmlnLWNvbnZlbnRpb25hbCI6ICJeMjEuMi4zIiwKICAgICJAZTJl\nLWRldi93ZWIiOiAiXjAuMTUuMiIsCiAgICAiQGdkcC10cy9jb3JlIjogImNh\ndGFsb2c6IiwKICAgICJAc2hhZGNuL2xpbnQiOiAiY2F0YWxvZzoiLAogICAg\nIkB0YW5zdGFjay9lc2xpbnQtcGx1Z2luLXF1ZXJ5IjogImNhdGFsb2c6IiwK\nICAgICJAdGFuc3RhY2svZXNsaW50LXBsdWdpbi1yb3V0ZXIiOiAiY2F0YWxv\nZzoiLAogICAgImFpIjogIl43LjAuMTMwIiwKICAgICJjb2RlLWJhc2VsaW5l\nIjogIl4xLjYuMCIsCiAgICAiZTJlIjogIjAuMjIuMCIsCiAgICAibGVmdGhv\nb2siOiAiXjIuMS4xNiIsCiAgICAib3hsaW50IjogImNhdGFsb2c6IiwKICAg\nICJveGxpbnQtdHNnb2xpbnQiOiAiXjcuMC4yMDA0IiwKICAgICJwb3J0bGVz\ncyI6ICJeMC4xNS43IiwKICAgICJ0dXJibyI6ICJeMi4xMS43IiwKICAgICJ0\neXBlc2NyaXB0IjogImNhdGFsb2c6IgogIH0sCiAgImVuZ2luZXMiOiB7CiAg\nICAibm9kZSI6ICI+PTI0IgogIH0KfQo=\n",
+    "encoding": "base64",
+    "_links": {
+      "self": "https://api.github.com/repos/jarod-lab/lab/contents/package.json?ref=main",
+      "git": "https://api.github.com/repos/jarod-lab/lab/git/blobs/5283e330a52192bdf5eb187a5f6b99e225af6327",
+      "html": "https://github.com/jarod-lab/lab/blob/main/package.json"
+    }
+  },
+  "contentsDir": [
+    {
+      "name": "assert-hq-real-postgres.mjs",
+      "path": "scripts/assert-hq-real-postgres.mjs",
+      "sha": "4edc48e4d3ea4ec8b503a0dc923a6bfff77ef87f",
+      "size": 2244,
+      "url": "https://api.github.com/repos/jarod-lab/lab/contents/scripts/assert-hq-real-postgres.mjs?ref=main",
+      "html_url": "https://github.com/jarod-lab/lab/blob/main/scripts/assert-hq-real-postgres.mjs",
+      "git_url": "https://api.github.com/repos/jarod-lab/lab/git/blobs/4edc48e4d3ea4ec8b503a0dc923a6bfff77ef87f",
+      "download_url": "https://raw.githubusercontent.com/jarod-lab/lab/main/scripts/assert-hq-real-postgres.mjs",
+      "type": "file",
+      "_links": {
+        "self": "https://api.github.com/repos/jarod-lab/lab/contents/scripts/assert-hq-real-postgres.mjs?ref=main",
+        "git": "https://api.github.com/repos/jarod-lab/lab/git/blobs/4edc48e4d3ea4ec8b503a0dc923a6bfff77ef87f",
+        "html": "https://github.com/jarod-lab/lab/blob/main/scripts/assert-hq-real-postgres.mjs"
+      }
+    },
+    {
+      "name": "claude-stop-check.mjs",
+      "path": "scripts/claude-stop-check.mjs",
+      "sha": "f6e1ea821888a7e84051ff312824f2a7748459e4",
+      "size": 1560,
+      "url": "https://api.github.com/repos/jarod-lab/lab/contents/scripts/claude-stop-check.mjs?ref=main",
+      "html_url": "https://github.com/jarod-lab/lab/blob/main/scripts/claude-stop-check.mjs",
+      "git_url": "https://api.github.com/repos/jarod-lab/lab/git/blobs/f6e1ea821888a7e84051ff312824f2a7748459e4",
+      "download_url": "https://raw.githubusercontent.com/jarod-lab/lab/main/scripts/claude-stop-check.mjs",
+      "type": "file",
+      "_links": {
+        "self": "https://api.github.com/repos/jarod-lab/lab/contents/scripts/claude-stop-check.mjs?ref=main",
+        "git": "https://api.github.com/repos/jarod-lab/lab/git/blobs/f6e1ea821888a7e84051ff312824f2a7748459e4",
+        "html": "https://github.com/jarod-lab/lab/blob/main/scripts/claude-stop-check.mjs"
+      }
+    },
+    {
+      "name": "e2e-dkim-dns.mjs",
+      "path": "scripts/e2e-dkim-dns.mjs",
+      "sha": "99a410c5f7a611d16fba5a0e8064cb6461f86163",
+      "size": 1257,
+      "url": "https://api.github.com/repos/jarod-lab/lab/contents/scripts/e2e-dkim-dns.mjs?ref=main",
+      "html_url": "https://github.com/jarod-lab/lab/blob/main/scripts/e2e-dkim-dns.mjs",
+      "git_url": "https://api.github.com/repos/jarod-lab/lab/git/blobs/99a410c5f7a611d16fba5a0e8064cb6461f86163",
+      "download_url": "https://raw.githubusercontent.com/jarod-lab/lab/main/scripts/e2e-dkim-dns.mjs",
+      "type": "file",
+      "_links": {
+        "self": "https://api.github.com/repos/jarod-lab/lab/contents/scripts/e2e-dkim-dns.mjs?ref=main",
+        "git": "https://api.github.com/repos/jarod-lab/lab/git/blobs/99a410c5f7a611d16fba5a0e8064cb6461f86163",
+        "html": "https://github.com/jarod-lab/lab/blob/main/scripts/e2e-dkim-dns.mjs"
+      }
+    },
+    {
+      "name": "e2e-hq-guard.d.mts",
+      "path": "scripts/e2e-hq-guard.d.mts",
+      "sha": "992be593e216ce3f9dee560e5bb31df2b9a6369d",
+      "size": 110,
+      "url": "https://api.github.com/repos/jarod-lab/lab/contents/scripts/e2e-hq-guard.d.mts?ref=main",
+      "html_url": "https://github.com/jarod-lab/lab/blob/main/scripts/e2e-hq-guard.d.mts",
+      "git_url": "https://api.github.com/repos/jarod-lab/lab/git/blobs/992be593e216ce3f9dee560e5bb31df2b9a6369d",
+      "download_url": "https://raw.githubusercontent.com/jarod-lab/lab/main/scripts/e2e-hq-guard.d.mts",
+      "type": "file",
+      "_links": {
+        "self": "https://api.github.com/repos/jarod-lab/lab/contents/scripts/e2e-hq-guard.d.mts?ref=main",
+        "git": "https://api.github.com/repos/jarod-lab/lab/git/blobs/992be593e216ce3f9dee560e5bb31df2b9a6369d",
+        "html": "https://github.com/jarod-lab/lab/blob/main/scripts/e2e-hq-guard.d.mts"
+      }
+    }
+  ],
+  "workflowsDir": [
+    {
+      "name": "ci.yml",
+      "path": ".github/workflows/ci.yml",
+      "sha": "8971d97aa260ebed420c683f4ada3b18bf70766c",
+      "size": 7540,
+      "url": "https://api.github.com/repos/jarod-lab/lab/contents/.github/workflows/ci.yml?ref=main",
+      "html_url": "https://github.com/jarod-lab/lab/blob/main/.github/workflows/ci.yml",
+      "git_url": "https://api.github.com/repos/jarod-lab/lab/git/blobs/8971d97aa260ebed420c683f4ada3b18bf70766c",
+      "download_url": "https://raw.githubusercontent.com/jarod-lab/lab/main/.github/workflows/ci.yml",
+      "type": "file",
+      "_links": {
+        "self": "https://api.github.com/repos/jarod-lab/lab/contents/.github/workflows/ci.yml?ref=main",
+        "git": "https://api.github.com/repos/jarod-lab/lab/git/blobs/8971d97aa260ebed420c683f4ada3b18bf70766c",
+        "html": "https://github.com/jarod-lab/lab/blob/main/.github/workflows/ci.yml"
+      }
+    },
+    {
+      "name": "factory-hq-ci.yml",
+      "path": ".github/workflows/factory-hq-ci.yml",
+      "sha": "98f1e42a74276f032542e11bee33b08c7343725d",
+      "size": 3784,
+      "url": "https://api.github.com/repos/jarod-lab/lab/contents/.github/workflows/factory-hq-ci.yml?ref=main",
+      "html_url": "https://github.com/jarod-lab/lab/blob/main/.github/workflows/factory-hq-ci.yml",
+      "git_url": "https://api.github.com/repos/jarod-lab/lab/git/blobs/98f1e42a74276f032542e11bee33b08c7343725d",
+      "download_url": "https://raw.githubusercontent.com/jarod-lab/lab/main/.github/workflows/factory-hq-ci.yml",
+      "type": "file",
+      "_links": {
+        "self": "https://api.github.com/repos/jarod-lab/lab/contents/.github/workflows/factory-hq-ci.yml?ref=main",
+        "git": "https://api.github.com/repos/jarod-lab/lab/git/blobs/98f1e42a74276f032542e11bee33b08c7343725d",
+        "html": "https://github.com/jarod-lab/lab/blob/main/.github/workflows/factory-hq-ci.yml"
+      }
+    },
+    {
+      "name": "factory-merge.yml",
+      "path": ".github/workflows/factory-merge.yml",
+      "sha": "9cd42c3c04b5914764f3f1d3e1340c538a64ab11",
+      "size": 16746,
+      "url": "https://api.github.com/repos/jarod-lab/lab/contents/.github/workflows/factory-merge.yml?ref=main",
+      "html_url": "https://github.com/jarod-lab/lab/blob/main/.github/workflows/factory-merge.yml",
+      "git_url": "https://api.github.com/repos/jarod-lab/lab/git/blobs/9cd42c3c04b5914764f3f1d3e1340c538a64ab11",
+      "download_url": "https://raw.githubusercontent.com/jarod-lab/lab/main/.github/workflows/factory-merge.yml",
+      "type": "file",
+      "_links": {
+        "self": "https://api.github.com/repos/jarod-lab/lab/contents/.github/workflows/factory-merge.yml?ref=main",
+        "git": "https://api.github.com/repos/jarod-lab/lab/git/blobs/9cd42c3c04b5914764f3f1d3e1340c538a64ab11",
+        "html": "https://github.com/jarod-lab/lab/blob/main/.github/workflows/factory-merge.yml"
+      }
+    }
+  ],
+  "workflowRuns": {
+    "total_count": 14,
+    "workflow_runs": [
+      {
+        "id": 45514074367,
+        "name": "CI",
+        "node_id": "WFR_kwLOVzodEM8AAAAKmNmo_w",
+        "head_branch": "main",
+        "head_sha": "91fe660043d34776c257301b432e675b57308240",
+        "path": ".github/workflows/ci.yml",
+        "display_title": "chore: apply factory templates",
+        "run_number": 14,
+        "event": "push",
+        "status": "completed",
+        "conclusion": "failure",
+        "workflow_id": 423202668,
+        "check_suite_id": 123153972882,
+        "check_suite_node_id": "CS_kwDOVzodEM8AAAAcrIx-kg",
+        "url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45514074367",
+        "html_url": "https://github.com/jarod-lab/lab/actions/runs/45514074367",
+        "pull_requests": [],
+        "created_at": "2026-11-24T23:56:14Z",
+        "updated_at": "2026-11-25T00:10:04Z",
+        "run_attempt": 1,
+        "referenced_workflows": [],
+        "run_started_at": "2026-11-24T23:56:14Z",
+        "jobs_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45514074367/jobs",
+        "logs_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45514074367/logs",
+        "check_suite_url": "https://api.github.com/repos/jarod-lab/lab/check-suites/123153972882",
+        "artifacts_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45514074367/artifacts",
+        "cancel_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45514074367/cancel",
+        "rerun_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45514074367/rerun",
+        "previous_attempt_url": null,
+        "workflow_url": "https://api.github.com/repos/jarod-lab/lab/actions/workflows/423202668"
+      },
+      {
+        "id": 45503089041,
+        "name": "CI",
+        "node_id": "WFR_kwLOVzodEM8AAAAKmDIJkQ",
+        "head_branch": "main",
+        "head_sha": "01a7fb1d31a89436ed6e5d367cdf479c1df92114",
+        "path": ".github/workflows/ci.yml",
+        "display_title": "chore: apply factory templates",
+        "run_number": 13,
+        "event": "push",
+        "status": "completed",
+        "conclusion": "failure",
+        "workflow_id": 423202668,
+        "check_suite_id": 123125268227,
+        "check_suite_node_id": "CS_kwDOVzodEM8AAAAcqtZ_Aw",
+        "url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45503089041",
+        "html_url": "https://github.com/jarod-lab/lab/actions/runs/45503089041",
+        "pull_requests": [],
+        "created_at": "2026-11-24T22:40:15Z",
+        "updated_at": "2026-11-24T22:52:34Z",
+        "run_attempt": 1,
+        "referenced_workflows": [],
+        "run_started_at": "2026-11-24T22:40:15Z",
+        "jobs_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45503089041/jobs",
+        "logs_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45503089041/logs",
+        "check_suite_url": "https://api.github.com/repos/jarod-lab/lab/check-suites/123125268227",
+        "artifacts_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45503089041/artifacts",
+        "cancel_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45503089041/cancel",
+        "rerun_url": "https://api.github.com/repos/jarod-lab/lab/actions/runs/45503089041/rerun",
+        "previous_attempt_url": null,
+        "workflow_url": "https://api.github.com/repos/jarod-lab/lab/actions/workflows/423202668"
+      }
+    ]
+  },
+  "scheduleRuns": {
+    "total_count": 0,
+    "workflow_runs": []
+  },
+  "notFound": {
+    "message": "Not Found",
+    "documentation_url": "https://docs.github.com/rest/repos/contents#get-repository-content",
+    "status": "404"
+  }
+}

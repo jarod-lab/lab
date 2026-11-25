@@ -216,6 +216,8 @@ describe("the autonomy methods of the hq client", () => {
     expect(verdict).toMatchObject({
       requires: "founder",
       tier: "tier1",
+      pathsKnown: false,
+      reasons: ["auto-merge is not enabled by the founders"],
       policyMerged: null,
       autoMergeEnabled: false,
     })

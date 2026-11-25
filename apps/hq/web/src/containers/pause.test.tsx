@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expectNoA11yViolations } from "@lab/ui/a11y"
-import { fireEvent, within } from "@testing-library/react"
+import { act, fireEvent, within } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 
 import { createFakeHq } from "../test/fake-hq"
@@ -42,8 +42,12 @@ describe("the pause switch on the Work header", () => {
     const app = await work(hq)
     await app.user.click(app.getByRole("button", { name: "Pause all agents" }))
     const confirm = app.getByRole("button", { name: "Pause now" })
-    fireEvent.click(confirm)
-    fireEvent.click(confirm)
+    // Both clicks land before React has re-rendered (and disabled the button): only the
+    // synchronous one-write lock stands between them and two POSTs.
+    await act(async () => {
+      confirm.click()
+      confirm.click()
+    })
     await app.findByRole("button", { name: "Resume agents" })
     expect(sentTo(hq, PAUSE)).toHaveLength(1)
   })

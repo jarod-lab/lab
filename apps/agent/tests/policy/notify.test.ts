@@ -121,4 +121,39 @@ describe("notifyFounders", () => {
     })
     expect(log.error).toHaveBeenCalledWith(expect.any(String), "tag v<!channel>")
   })
+
+  test("escaping never pushes the block past Slack's 3000 characters, and a cut never leaves half an entity: 2500 '<', a mix with '&', and every cut point", async () => {
+    const posted = async (detail: string) => {
+      const post = vi.fn(async () => undefined)
+      const log = logger()
+      await expect(
+        notifyFounders("guardrail_tripped", detail, { post, channel: () => "C1", log }),
+      ).resolves.toBeUndefined()
+      expect(post).toHaveBeenCalledTimes(1)
+      const [message] = post.mock.calls[0] as unknown as [
+        { text: string; blocks: { text: { text: string } }[] },
+      ]
+      return [message.text, message.blocks[0]?.text.text ?? ""]
+    }
+    const inputs = [
+      "<".repeat(2500),
+      ">".repeat(2500),
+      "&".repeat(2500),
+      "<&>".repeat(900),
+      `.github/${"<".repeat(150)}`,
+      ...Array.from({ length: 12 }, (_, i) => `${"x".repeat(2990 + i)}&<>&`),
+    ]
+    for (const detail of inputs) {
+      for (const text of await posted(detail)) {
+        expect(text.length).toBeLessThanOrEqual(3000)
+        // No broken entity at the end: `&`, `&l`, `&am`, `&amp` without their semicolon.
+        expect(text).not.toMatch(/&[a-z]{0,3}$/)
+        // Every `&` that is left starts a whole entity.
+        expect(text.replace(/&(amp|lt|gt);/g, "")).not.toContain("&")
+      }
+    }
+    // Short details are posted whole.
+    const [short] = await posted("a<b")
+    expect(short).toBe("guardrail_tripped: a&lt;b")
+  })
 })

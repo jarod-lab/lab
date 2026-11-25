@@ -27,8 +27,16 @@ export interface NotifyDeps {
   log?: Logger
 }
 
-/** A detail is cut so one alert is a message and not a wall of text. */
-const DETAIL_CAP = 2500
+/**
+ * What one alert may hold: Slack refuses a section block whose text is over 3000 characters
+ * (`invalid_blocks`), the post would throw, and the founders would get no alert. The limit is on
+ * the text AS POSTED, so it applies after escaping, which grows `<` and `>` to four characters and
+ * `&` to five.
+ */
+const MAX_TEXT = 3000
+
+/** A cut can land inside an entity (`&`, `&l`, `&am`, `&amp`): drop what is left of it. */
+const PARTIAL_ENTITY = /&[a-z]{0,3}$/
 
 const safely = (run: () => void): void => {
   try {
@@ -47,8 +55,12 @@ export async function notifyFounders(
   const post = deps.post ?? postToSlack
   // The detail carries names a hijacked implementer chooses (a branch, a tag, a path): Git allows
   // `<`, `>`, `&` and `|` in them, and Slack reads `<!channel>` and `<https://x|label>` as markup.
-  // Cut it, then escape it, for the message and for its block; the log keeps the raw text.
-  const text = `${event}: ${escapeMrkdwn(String(detail).slice(0, DETAIL_CAP))}`
+  // Escape it, THEN cut the escaped text to what Slack takes (a cut before the escape lets an
+  // attacker's `<` run past the limit and suppress the alert), for the message and for its block;
+  // the log keeps the raw text. Only the first MAX_TEXT raw characters can survive the cut.
+  const prefix = `${event}: `
+  const escaped = escapeMrkdwn(String(detail).slice(0, MAX_TEXT)).slice(0, MAX_TEXT - prefix.length)
+  const text = `${prefix}${escaped.replace(PARTIAL_ENTITY, "")}`
   safely(() => out.error(`policy: ${event}`, detail))
   try {
     const channel = (

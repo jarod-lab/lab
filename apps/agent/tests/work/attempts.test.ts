@@ -51,6 +51,9 @@ afterAll(async () => {
 })
 
 beforeEach(() => {
+  // Each test is a day of its own in hq: hq's daily attempt budget (40, the policy's) counts every
+  // attempt row of the UTC day, and this file starts more than 40 on one shared ledger.
+  hq.newDay()
   resetRecorderStats()
   vi.spyOn(log, "warn").mockImplementation(() => undefined)
   useRealHq(hq)
@@ -372,8 +375,9 @@ describe("adoptOrStartAttempt", () => {
       await setupFix(hq, full.itemId)
     }
     resetRecorderStats()
-    // hq stores no limit for this item, so the local decision falls back to the call's own
-    // attemptLimit (3, used 3) and answers conflict_limit WITHOUT sending a start.
+    // The call's own attemptLimit (3, used 3) answers conflict_limit WITHOUT sending a start. hq
+    // stores a limit of 3 for this item now (its first start stored the policy's, though none was
+    // sent: Phase 5's clamp), so `beginStation` meets the limit at its own limit read instead.
     const wire = useRealHq(hq)
     const limited = callOf("implementer", issue(full.n), { attemptLimit: 3 })
     expect(await adoptOrStartAttempt(client(), limited, full.itemId)).toEqual({
@@ -381,8 +385,11 @@ describe("adoptOrStartAttempt", () => {
       reason: "conflict_limit",
     })
     expect(wire.requests.filter((r) => r.startsWith("POST") && r.endsWith("/attempts"))).toEqual([])
-    expect(await beginStation(limited)).toBeNull()
-    expect(recorderStats().conflicts).toBeGreaterThan(0)
+    // K4, named assertion change (A5): the limit read ends the call before `adoptOrStartAttempt`
+    // (the limit FatalError, not null), so nothing was counted and no start request was sent.
+    await expect(beginStation(limited)).rejects.toThrow(ATTEMPT_LIMIT_MESSAGE)
+    expect(recorderStats().conflicts).toBe(0)
+    expect(wire.requests.filter((r) => r.startsWith("POST") && r.endsWith("/attempts"))).toEqual([])
 
     // error: hq refuses the start with a 400 (an externalRef over 200 characters).
     const bad = await newItem(hq)

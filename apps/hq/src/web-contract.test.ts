@@ -50,7 +50,7 @@ import {
   workItemsFixture,
 } from "../web/src/test/fixtures"
 import { createHqHarness } from "./app.test.helpers"
-import { resetWork } from "./data/work.test.helpers"
+import { resetWork, seedItem } from "./data/work.test.helpers"
 import { proposals, runs, spend } from "./db/schema"
 import { createLazyHq } from "./lazy-hq"
 
@@ -2681,5 +2681,81 @@ describe("the autonomy policy replies of real hq (A10 adds the fake's side)", ()
     const stray = await send("founder", "POST", "/v1/autonomy/pause", { founderId: "x" })
     expect(stray.status).toBe(200)
     await send("founder", "POST", "/v1/autonomy/resume", {})
+  })
+})
+
+// The enforcement replies (A5). Real hq only, like the policy reads above: the fake serves neither
+// until the web client node (A10) turns each row into a real-versus-fake comparison, and the web that
+// shows the merge reasons (A11) reads this exact shape: a sentence while undecided, ids afterwards.
+const attemptCheckReply = z.strictObject({
+  allowed: z.boolean(),
+  reason: z.string().nullable(),
+  message: z.string().nullable(),
+  attemptLimit: z.number().int().nullable(),
+})
+const mergeVerdictReply = z.strictObject({
+  itemId: z.string(),
+  displayId: z.string().regex(/^FAC-\d+$/),
+  signalClass: z.string(),
+  requires: z.enum(["founder", "policy"]),
+  tier: z.enum(["tier1", "tier2", "tier3"]),
+  reasons: z.array(z.string()),
+  pathsKnown: z.boolean(),
+  autoMergeEnabled: z.boolean(),
+  policyMerged: z.strictObject({ policyVersion: z.number().int(), at: iso }).nullable(),
+})
+
+describe("the enforcement replies of real hq (A10 adds the fake's side)", () => {
+  let hq: Awaited<ReturnType<typeof createHqHarness>>
+  const cookies = {} as Record<Caller, string>
+  beforeAll(async () => {
+    hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    cookies.founder = (await hq.signUp("founder@example.com")).cookie
+    cookies["non-founder"] = (await hq.signUp("someone@example.com")).cookie
+    cookies["signed-out"] = ""
+  })
+  afterAll(async () => {
+    await hq.close()
+  })
+
+  const send = (as: Caller, method: "GET" | "POST", path: string, body?: unknown) =>
+    harnessFetch(hq.app, cookies[as])(`${BASE}${path}`, {
+      method,
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+
+  it("check_attempt_start: a founder reads the strict schema, a non-founder is 403, signed out is 401", async () => {
+    const path = "/v1/autonomy/attempt-checks"
+    const founder = await send("founder", "POST", path, {})
+    expect(founder.status).toBe(200)
+    expect(attemptCheckReply.parse(await founder.json())).toMatchObject({ allowed: true })
+    const stranger = await send("non-founder", "POST", path, {})
+    expect(stranger.status).toBe(403)
+    expect(errorEnvelopeSchema.parse(await stranger.json()).error.code).toBe("FORBIDDEN")
+    const out = await send("signed-out", "POST", path, {})
+    expect(out.status).toBe(401)
+    expect(errorEnvelopeSchema.parse(await out.json()).error.code).toBe("UNAUTHORIZED")
+  })
+
+  it("get_merge_verdict: a founder reads the strict schema, a non-founder is 403, signed out is 401, an unknown item is 404", async () => {
+    const item = await seedItem(hq.db, { state: "review" })
+    const path = `/v1/work-items/${item.id}/merge-verdict`
+    const founder = await send("founder", "GET", path)
+    expect(founder.status).toBe(200)
+    expect(mergeVerdictReply.parse(await founder.json())).toMatchObject({
+      requires: "founder",
+      tier: "tier1",
+      pathsKnown: false,
+      reasons: ["auto-merge is not enabled by the founders"],
+    })
+    const stranger = await send("non-founder", "GET", path)
+    expect(stranger.status).toBe(403)
+    expect(errorEnvelopeSchema.parse(await stranger.json()).error.code).toBe("FORBIDDEN")
+    const out = await send("signed-out", "GET", path)
+    expect(out.status).toBe(401)
+    const missing = await send("founder", "GET", "/v1/work-items/FAC-999999/merge-verdict")
+    expect(missing.status).toBe(404)
+    expect(errorEnvelopeSchema.parse(await missing.json()).error.code).toBe("NOT_FOUND")
   })
 })

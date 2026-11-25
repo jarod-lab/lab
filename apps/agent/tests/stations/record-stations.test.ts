@@ -129,6 +129,9 @@ let requests: string[]
 let failStation: MockInstance
 
 beforeEach(() => {
+  // Each test is a day of its own in hq: hq's daily attempt budget (40, the policy's) counts every
+  // attempt row of the UTC day, and this file starts more than 40 on one shared ledger.
+  hq.newDay()
   resetRecorderStats()
   vi.spyOn(log, "warn").mockImplementation(() => undefined)
   failStation = vi.spyOn(attempts, "failStation") as unknown as MockInstance

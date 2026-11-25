@@ -3,6 +3,7 @@ import { z } from "zod"
 
 import { autonomyOperations } from "./autonomy"
 import { digestOperations } from "./digest"
+import { enforceOperations } from "./enforce"
 import { entryOperations } from "./entries"
 import { policyOperations } from "./policy"
 import { proposalOperations } from "./proposals"
@@ -45,6 +46,7 @@ export function createHqOperations(deps: HqDeps) {
     hq_status,
     ...autonomyOperations(deps),
     ...digestOperations(deps),
+    ...enforceOperations(deps),
     ...entryOperations(deps),
     ...policyOperations(deps),
     ...proposalOperations(deps),

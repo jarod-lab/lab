@@ -447,6 +447,78 @@ describe("evaluateStart", () => {
   })
 })
 
+describe("evaluateStart never passes an unusable item limit through (A1 carry)", () => {
+  const facts = (over: Partial<StartFacts> = {}): StartFacts => ({
+    origin: "agent_start",
+    signalClass: "github_issue",
+    paused: false,
+    attemptsToday: 0,
+    itemAttemptsUsed: 0,
+    itemAttemptLimit: null,
+    headroomPercent: 80,
+    ...over,
+  })
+  const ORIGINS = [
+    "founder_request",
+    "agent_start",
+    "agent_claim",
+    "agent_continue",
+    "policy_dispatch",
+  ] as const
+  const BAD = [Number.NaN, 0, -1, -0.5, 1.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]
+
+  it("an allowed start never carries NaN, 0, a negative, a fraction or infinity as attemptLimit", () => {
+    for (const origin of ORIGINS) {
+      for (const limit of BAD) {
+        const v = evaluateStart(
+          facts({ origin, itemAttemptLimit: limit }),
+          DEFAULT_POLICY,
+          ALLOW,
+          T3,
+        )
+        if (v.allowed) {
+          expect(
+            Number.isInteger(v.attemptLimit) && v.attemptLimit >= 1,
+            `${origin} ${limit}`,
+          ).toBe(true)
+          expect(v.attemptLimit, `${origin} ${limit}`).toBeLessThanOrEqual(
+            DEFAULT_POLICY.attempts.perItem,
+          )
+        }
+      }
+    }
+  })
+
+  it("an unusable limit refuses the origins that charge the per-item budget, as item_attempts", () => {
+    for (const limit of BAD) {
+      expect(
+        evaluateStart(facts({ itemAttemptLimit: limit }), DEFAULT_POLICY, ALLOW, T3),
+        `agent_start ${limit}`,
+      ).toMatchObject({ allowed: false, reason: "item_attempts" })
+    }
+  })
+
+  it("the origins that are refused only when paused still are not refused for it, and answer the policy's limit", () => {
+    for (const origin of ["founder_request", "agent_claim", "agent_continue"] as const) {
+      expect(
+        evaluateStart(facts({ origin, itemAttemptLimit: Number.NaN }), DEFAULT_POLICY, ALLOW, T3),
+        origin,
+      ).toEqual({ allowed: true, attemptLimit: DEFAULT_POLICY.attempts.perItem })
+    }
+  })
+
+  it("a usable limit still lowers the answer: the lower of perItem and the item's", () => {
+    expect(evaluateStart(facts({ itemAttemptLimit: 2 }), DEFAULT_POLICY, ALLOW, T3)).toEqual({
+      allowed: true,
+      attemptLimit: 2,
+    })
+    expect(evaluateStart(facts({ itemAttemptLimit: 9 }), DEFAULT_POLICY, ALLOW, T3)).toEqual({
+      allowed: true,
+      attemptLimit: 3,
+    })
+  })
+})
+
 function dispatchable(): PolicyConfig {
   return mutated((c) => {
     for (const cls of SIGNAL_CLASSES) c.autonomy[cls] = "open_pr"

@@ -2,7 +2,7 @@ import { type Caller, invoke } from "@lab/api"
 import { PERSON_ONLY_ACTIONS } from "@lab/auth"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { inArray } from "drizzle-orm"
+import { inArray, max } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { mayUseHq } from "../data/founders"
@@ -560,6 +560,8 @@ describe("the trust rule (real Postgres via PGlite)", () => {
     })
 
     it("the saved actor is the founder's id whatever the body says, and the input is only a note of at most 500 characters", async () => {
+      const startSeq =
+        (await hq.db.select({ s: max(policyAudit.seq) }).from(policyAudit))[0]?.s ?? 0
       const ops = createHqOperations({ db: hq.db, now: hq.now })
       for (const [name, path] of WRITES) {
         const op = ops.find((o) => o.name === name)
@@ -574,8 +576,12 @@ describe("the trust rule (real Postgres via PGlite)", () => {
         })
         expect(res.status, name).toBe(200)
       }
-      const rows = await pauseRows()
-      for (const row of rows) expect(row.actorType).toBe("founder")
+      const written = (await pauseRows()).filter((r) => r.seq > startSeq)
+      expect(written.length).toBeGreaterThan(0)
+      for (const row of written) {
+        expect(row.actorType).toBe("founder")
+        expect(row.actorId).toBe(founder.userId)
+      }
       expect(
         (await send({ cookie: founder.cookie }, "/v1/autonomy/pause", { note: "x".repeat(501) }))
           .status,

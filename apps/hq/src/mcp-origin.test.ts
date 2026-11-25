@@ -158,9 +158,9 @@ describe("/mcp: a founder's session writes need a trusted Origin, as REST does (
     expect(await state()).toEqual(before)
   })
 
-  it("every method but GET is checked, and the check does not read the body", async () => {
+  it("every method is checked, and the check does not read the body", async () => {
     const before = await state()
-    // not JSON, not a tools/call, and a method other than POST: a foreign Origin is refused first
+    // not a tools/call, not JSON, not even POST: a foreign Origin is refused first
     await refused(await rpc(asFounder(EVIL), { jsonrpc: "2.0", id: 1, method: "tools/list" }))
     await refused(
       await rpc(asFounder(EVIL), { jsonrpc: "2.0", method: "notifications/initialized" }),
@@ -178,13 +178,15 @@ describe("/mcp: a founder's session writes need a trusted Origin, as REST does (
     expect(await state()).toEqual(before)
   })
 
-  it("a GET is left alone, as REST leaves it: the stateless transport only opens a read stream", async () => {
-    // A browser sends no Origin on a same-origin GET, so REST exempts GET; so does /mcp.
-    for (const origin of [undefined, EVIL]) {
-      const res = await rpc(asFounder(origin), undefined, "GET")
-      expect(res.status, String(origin)).toBe(200)
-      await res.body?.cancel()
-    }
+  it("a GET (the read stream) is checked too: a cookie with a foreign or no Origin is 403, the trusted Origin gets the stream", async () => {
+    await refused(await rpc(asFounder(EVIL), undefined, "GET"))
+    await refused(await rpc(asFounder(), undefined, "GET"))
+    const res = await rpc(asFounder(BASE), undefined, "GET")
+    expect(res.status).toBe(200)
+    await res.body?.cancel()
+    // no credential at all is still the OAuth discovery 401, before any Origin question
+    const anonymous = await rpc({ origin: EVIL }, undefined, "GET")
+    expect(anonymous.status).toBe(401)
   })
 
   it("a non-founder's cookie is 403 at /mcp with any Origin", async () => {

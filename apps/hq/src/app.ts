@@ -140,12 +140,14 @@ export function createHqApp(opts: HqAppOptions) {
     })
   }
 
-  // MCP over a session cookie is the same door as REST over one: every request but a GET (a POST,
-  // a batch, a tools/list, a DELETE) must come from a trusted origin, judged from the headers
-  // alone, before the body is read. A key or an OAuth token is no ambient credential: no Origin rule.
+  // MCP over a session cookie is the same door as REST over one, and wider: every request, a GET
+  // (the read stream) too, must come from a trusted origin. Only a POST or DELETE can write, but no
+  // browser client of /mcp exists, so a cookie GET with a foreign or no Origin is only ever cross-site.
+  // Judged from the headers alone, before the body is read. A key or an OAuth token is no ambient
+  // credential: no Origin rule.
   const authenticateMcp = async (req: Request): Promise<Caller | null> => {
     const caller = await authenticate(req)
-    if (caller?.via === "session" && req.method !== "GET") await assertTrustedOrigin(req)
+    if (caller?.via === "session") await assertTrustedOrigin(req)
     return caller
   }
 

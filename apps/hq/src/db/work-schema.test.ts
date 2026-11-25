@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-
+import { createTestDb } from "@lab/db/testing"
 import { getTableName, sql } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-
-import { createTestDb } from "@lab/db/testing"
 
 import { createHqTestDb } from "../testing"
 import { HQ_MIGRATIONS_FOLDER } from "./migrations"
@@ -359,8 +357,19 @@ async function catalogViolations(work: {
   }
 }
 
+/**
+ * The two work entries, found by name and adjacency: a later phase's migrations follow them, so
+ * the journal's end is not where they are.
+ */
+function workEntries(
+  entries: JournalEntry[],
+): [JournalEntry | undefined, JournalEntry | undefined] {
+  const i = entries.findIndex((e) => /^\d{4}_work_pipeline$/.test(e.tag))
+  return [entries[i], entries[i + 1]]
+}
+
 const realWork = () => {
-  const [a, b] = readJournal().entries.slice(-2)
+  const [a, b] = workEntries(readJournal().entries)
   return {
     pipeline: readFileSync(join(HQ_MIGRATIONS_FOLDER, `${a?.tag}.sql`), "utf8"),
     appendOnly: readFileSync(join(HQ_MIGRATIONS_FOLDER, `${b?.tag}.sql`), "utf8"),
@@ -370,9 +379,10 @@ const realWork = () => {
 describe("the work pipeline migrations (files)", () => {
   const { entries } = readJournal()
 
-  it("the journal ends with <A>_work_pipeline then <B>_work_events_append_only and holds BASELINE_ENTRIES + 2 entries", () => {
-    expect(entries).toHaveLength(BASELINE_ENTRIES + 2)
-    const [a, b] = entries.slice(-2)
+  it("the journal holds <A>_work_pipeline then <B>_work_events_append_only consecutively", () => {
+    const [a, b] = workEntries(entries)
+    expect(entries.indexOf(b as JournalEntry)).toBe(entries.indexOf(a as JournalEntry) + 1)
+    expect(entries.indexOf(a as JournalEntry)).toBe(BASELINE_ENTRIES)
     expect(a?.tag).toMatch(/^\d{4}_work_pipeline$/)
     expect(b?.tag).toMatch(/^\d{4}_work_events_append_only$/)
     // Numbered by position: the next two free numbers after the baseline, in order.
@@ -381,10 +391,10 @@ describe("the work pipeline migrations (files)", () => {
     expect(entries.map((e) => e.idx)).toEqual(entries.map((_, i) => i))
     // Strictly later than the entry before, or drizzle skips the migration.
     entries.slice(1).forEach((e, i) => expect(e.when, e.tag).toBeGreaterThan(entries[i]?.when ?? 0))
-    for (const e of entries.slice(-2)) {
-      expect(readdirSync(HQ_MIGRATIONS_FOLDER)).toContain(`${e.tag}.sql`)
+    for (const e of [a, b]) {
+      expect(readdirSync(HQ_MIGRATIONS_FOLDER)).toContain(`${e?.tag}.sql`)
       expect(readdirSync(join(HQ_MIGRATIONS_FOLDER, "meta"))).toContain(
-        `${e.tag.slice(0, 4)}_snapshot.json`,
+        `${e?.tag.slice(0, 4)}_snapshot.json`,
       )
     }
   })
@@ -398,7 +408,7 @@ describe("the work pipeline migrations (files)", () => {
   })
 
   it("the two migrations only add: their SQL files contain no DROP, no ALTER of an existing table and no DELETE", () => {
-    const [a, b] = entries.slice(-2)
+    const [a, b] = workEntries(entries)
     const [pipeline, appendOnly] = [a, b].map((e) =>
       readFileSync(join(HQ_MIGRATIONS_FOLDER, `${e?.tag}.sql`), "utf8"),
     )
@@ -418,7 +428,7 @@ describe("the work pipeline migrations (files)", () => {
 
   it("the only-add check refuses what would alter an existing table, however it is written", () => {
     const real = readFileSync(
-      join(HQ_MIGRATIONS_FOLDER, `${entries.at(-1)?.tag}.sql`),
+      join(HQ_MIGRATIONS_FOLDER, `${workEntries(entries)[1]?.tag}.sql`),
       "utf8",
     ).trimEnd()
     expect(onlyAddsViolations(real)).toEqual([])
@@ -555,7 +565,10 @@ ${real.slice(real.indexOf("CREATE TRIGGER"))}`
   }, 120_000)
 
   it("the identity clause is in the SQL: number is GENERATED ALWAYS AS IDENTITY", () => {
-    const first = readFileSync(join(HQ_MIGRATIONS_FOLDER, `${entries.at(-2)?.tag}.sql`), "utf8")
+    const first = readFileSync(
+      join(HQ_MIGRATIONS_FOLDER, `${workEntries(entries)[0]?.tag}.sql`),
+      "utf8",
+    )
     expect(first).toMatch(/"number" integer GENERATED ALWAYS AS IDENTITY/)
   })
 })

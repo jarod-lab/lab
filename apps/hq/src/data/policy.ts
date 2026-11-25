@@ -49,9 +49,12 @@ type Db = Database | Tx
 
 /** The stored policy cannot be read: it never reads as the defaults. */
 export class PolicyUnreadable extends Error {
-  constructor(detail: string) {
+  /** The stored version that does not read: what a founder names in `replaceUnreadable`. */
+  readonly version: number | null
+  constructor(detail: string, version?: number) {
     super(`The stored policy is unreadable: ${detail}`)
     this.name = "PolicyUnreadable"
+    this.version = version ?? null
   }
 }
 
@@ -153,10 +156,15 @@ export async function readPolicy(db: Db): Promise<{
   }
   // No row at version <= 0 is ever written; one found there is not trusted.
   if (!Number.isInteger(row.version) || row.version <= 0) {
-    throw new PolicyUnreadable(`it is stored at version ${row.version}`)
+    throw new PolicyUnreadable(`it is stored at version ${row.version}`, row.version)
   }
   const policy = readableConfig(row.config)
-  if (!policy) throw new PolicyUnreadable(`version ${row.version} does not match the policy shape`)
+  if (!policy) {
+    throw new PolicyUnreadable(
+      `version ${row.version} does not match the policy shape`,
+      row.version,
+    )
+  }
   return { version: row.version, policy, updatedAt: row.createdAt, updatedBy: row.createdBy }
 }
 
@@ -250,6 +258,13 @@ export async function loadUnlocks(
 /** A founder's save: the one form Phase 5 builds. The input carries no actor and no system field. */
 export interface FounderSave {
   baseVersion: number
+  /**
+   * An explicit opt-in to save over a stored version that does not read (`readPolicy` throws
+   * `PolicyUnreadable`): it must equal that stored version, which `baseVersion` must equal too.
+   * Without it a save over an unreadable version is refused as `policy_unreadable`. It is never a
+   * way past validation: the policy is judged exactly as every other save's is.
+   */
+  replaceUnreadable?: number
   /** Whatever the caller sent: it is judged by `validatePolicy`, never by a shape check before it. */
   policy: unknown
   note?: string
@@ -351,6 +366,15 @@ export async function savePolicy(
       "baseVersion is the version you loaded: a whole number from 0",
     )
   }
+  if (
+    save.replaceUnreadable !== undefined &&
+    (!Number.isInteger(save.replaceUnreadable) || save.replaceUnreadable < 0)
+  ) {
+    throw new AppError(
+      "BAD_REQUEST",
+      "replaceUnreadable is the stored version that does not read: a whole number from 0",
+    )
+  }
   const note = save.note?.trim() || null
   if (note !== null && note.length > MAX_NOTE_CHARS) {
     throw new AppError("BAD_REQUEST", `A note is at most ${MAX_NOTE_CHARS} characters`)
@@ -361,20 +385,37 @@ export async function savePolicy(
     const current = await newestVersion(tx)
     const version = current?.version ?? 0
     if (save.baseVersion !== version) throw staleError(version)
-    const before = current ? readableConfig(current.config) : structuredClone(DEFAULT_POLICY)
-    if (!before) throw new PolicyRefused({ reason: "policy_unreadable", violations: [], version })
+    // The stored version reads as `readPolicy` reads it: a row at version 0 or below is never trusted.
+    const readable = !current
+      ? structuredClone(DEFAULT_POLICY)
+      : current.version > 0
+        ? readableConfig(current.config)
+        : null
+    // Replacing an unreadable version is the founder's explicit act and names that very version; a
+    // value naming any other version means the founder's picture is stale.
+    if (save.replaceUnreadable !== undefined) {
+      const unreadableVersion = readable ? null : version
+      if (save.replaceUnreadable !== unreadableVersion) throw staleError(version)
+    }
+    if (!readable && save.replaceUnreadable === undefined) {
+      throw new PolicyRefused({ reason: "policy_unreadable", violations: [], version })
+    }
+    const replacedUnreadable = readable ? null : version
     const unlocks = await loadUnlocks(tx, save.decisions, save.now)
     const checked = validatePolicy(save.policy, { decisions: save.decisions, unlocks })
     if (!checked.ok)
       throw new PolicyRefused({ reason: null, violations: checked.violations, version })
+    // Over an unreadable version the change log's own baseline is the stored config as it is.
+    const before = readable ?? (fillAddedKeys(current?.config) as PolicyConfig)
     const changes = diffPolicy(before, checked.policy)
-    if (changes.length === 0) {
+    if (changes.length === 0 && replacedUnreadable === null) {
       throw new AppError("BAD_REQUEST", "Nothing changed: that is the policy already saved", {
         hint: `Version ${version} holds exactly this.`,
       })
     }
     // The next version is the one read under the lock, never baseVersion + 1.
-    const next = version + 1
+    // (A version stored at 0 or below is never trusted and never counted from: the next is 1.)
+    const next = Math.max(version + 1, 1)
     await insertPolicyVersion(tx, {
       version: next,
       config: checked.policy,
@@ -391,6 +432,7 @@ export async function savePolicy(
         decisionsHash: decisionsHash(save.decisions),
         paths: changes.slice(0, 50).map((c) => c.path),
         total: changes.length,
+        ...(replacedUnreadable === null ? {} : { replacedUnreadable }),
       },
       policyVersion: next,
       now: save.now,

@@ -113,6 +113,8 @@ const factoryStatusStrict = z.strictObject({
       openQuestions: z.number().int().min(0),
     })
     .nullable(),
+  // A4: whether the kill switch holds. The fake does not serve pause_agents until A10.
+  autonomy: z.strictObject({ paused: z.boolean() }),
 })
 
 // get_digest's reply, as hq builds it: exactly these keys. `pipeline` is hq's own schema (strict at

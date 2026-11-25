@@ -2626,4 +2626,60 @@ describe("the autonomy policy replies of real hq (A10 adds the fake's side)", ()
       expect.arrayContaining(["policy_saved", "policy_refused"]),
     )
   })
+  // The kill switch (A4). Real hq only, like the reads above: the fake serves neither operation
+  // until A10 turns these rows into real-versus-fake comparisons.
+  const pauseReply = z.strictObject({
+    paused: z.literal(true),
+    since: iso,
+    by: z.string(),
+    changed: z.boolean(),
+  })
+  const resumeReply = z.strictObject({ paused: z.literal(false), changed: z.boolean() })
+  const switches: [string, string, z.ZodType][] = [
+    ["pause_agents", "/v1/autonomy/pause", pauseReply],
+    ["resume_agents", "/v1/autonomy/resume", resumeReply],
+  ]
+
+  it.each(switches)(
+    "%s: a founder reads the strict schema, a non-founder is 403, signed out is 401",
+    async (_name, path, schema) => {
+      const founder = await send("founder", "POST", path, {})
+      expect(founder.status).toBe(200)
+      expect(schema.parse(await founder.json())).toBeDefined()
+      const stranger = await send("non-founder", "POST", path, {})
+      expect(stranger.status).toBe(403)
+      expect(errorEnvelopeSchema.parse(await stranger.json()).error.code).toBe("FORBIDDEN")
+      const out = await send("signed-out", "POST", path, {})
+      expect(out.status).toBe(401)
+      expect(errorEnvelopeSchema.parse(await out.json()).error.code).toBe("UNAUTHORIZED")
+    },
+  )
+
+  it("a pause and a resume read back as the pause the policy read and the status report", async () => {
+    await send("founder", "POST", "/v1/autonomy/resume", {})
+    const paused = pauseReply.parse(
+      await (await send("founder", "POST", "/v1/autonomy/pause", { note: "hold" })).json(),
+    )
+    expect(paused.changed).toBe(true)
+    const policy = autonomyPolicyReply.parse(
+      await (await send("founder", "GET", "/v1/autonomy/policy")).json(),
+    )
+    expect(policy.pause).toEqual({ paused: true, since: paused.since, by: paused.by, note: "hold" })
+    const status = (await (await send("founder", "GET", "/v1/factory/status")).json()) as {
+      autonomy: unknown
+    }
+    expect(z.strictObject({ paused: z.boolean() }).parse(status.autonomy)).toEqual({ paused: true })
+    const resumed = resumeReply.parse(
+      await (await send("founder", "POST", "/v1/autonomy/resume", {})).json(),
+    )
+    expect(resumed.changed).toBe(true)
+    const audit = auditReply.parse(
+      await (await send("founder", "GET", "/v1/autonomy/audit")).json(),
+    )
+    expect(audit.events.map((e) => e.kind)).toEqual(expect.arrayContaining(["paused", "resumed"]))
+    // an unknown key in the body is not a way to name another actor
+    const stray = await send("founder", "POST", "/v1/autonomy/pause", { founderId: "x" })
+    expect(stray.status).toBe(200)
+    await send("founder", "POST", "/v1/autonomy/resume", {})
+  })
 })

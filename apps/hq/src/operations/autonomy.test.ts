@@ -330,6 +330,7 @@ describe("the autonomy operations (real Postgres via PGlite)", () => {
         "baseVersion",
         "note",
         "policy",
+        "replaceUnreadable",
       ])
       const { version, policy } = await current()
       const next = { ...policy, attempts: { ...policy.attempts, perDay: 31 } }
@@ -619,5 +620,182 @@ describe("the autonomy operations (real Postgres via PGlite)", () => {
       }
       expect(reachable.map((o) => o.name)).not.toContain("update_autonomy_policy")
     })
+  })
+})
+
+// A founder's save over an unreadable stored policy (A4, the follow-up to A3's review): the explicit
+// opt-in `replaceUnreadable`, a person-only input of the same person-only operation.
+describe("replacing an unreadable stored policy (real Postgres via PGlite)", () => {
+  let hq: Harness
+  let founder: TestPerson
+  let stranger: TestPerson
+  let founderCred: Credential
+  let agentKey: { key: string }
+  let mintedKey: { key: string }
+
+  beforeAll(async () => {
+    hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    founder = await hq.signUp("founder@example.com")
+    stranger = await hq.signUp("stranger@example.com")
+    founderCred = { cookie: founder.cookie }
+    agentKey = { key: await hq.keyFor(founder, AGENT_SCOPE) }
+    mintedKey = {
+      key: await hq.keyFor(founder, { ...AGENT_SCOPE, hq_proposal: ["read", "create", "decide"] }),
+    }
+    // version 1 is stored and does not read
+    await hq.db.insert(autonomyPolicies).values({
+      version: 1,
+      config: { autonomy: 7 } as unknown as PolicyConfig,
+      createdAt: T0,
+      createdBy: "writer",
+    })
+  })
+  afterAll(() => hq.close())
+
+  const post = async (as: Credential, body: unknown) => {
+    const res = await hq.call(as, "POST", "/v1/autonomy/policy", body)
+    return { status: res.status, body: res.body as unknown as Json }
+  }
+  const counts = async () => ({
+    versions: (await hq.db.select().from(autonomyPolicies)).length,
+    audit: (await hq.db.select().from(policyAudit)).length,
+  })
+  const fix = (extra: Record<string, unknown> = {}) => ({
+    baseVersion: 1,
+    replaceUnreadable: 1,
+    policy: withLevel({ sentry: "open_pr" }),
+    ...extra,
+  })
+
+  it("a read of the unreadable policy is the 500 and says which version to name", async () => {
+    const res = await hq.call(founderCred, "GET", "/v1/autonomy/policy")
+    expect(res.status).toBe(500)
+    expect(JSON.stringify(res.body)).toContain("replaceUnreadable")
+    expect(JSON.stringify(res.body)).toContain("version 1")
+  })
+
+  it("an agent's key, even one minted with decide, is stripped at the front door and nothing is written", async () => {
+    const before = await counts()
+    for (const as of [agentKey, mintedKey]) {
+      const res = await post(as, fix())
+      expect(res.status).toBe(403)
+      expect(res.body.error.message).toBe("Missing permission: hq_proposal:decide")
+    }
+    expect(await counts()).toEqual(before)
+  })
+
+  it("handler alone: a key, an OAuth caller and a non-founder session are FORBIDDEN with replaceUnreadable set", async () => {
+    const before = await counts()
+    const op = createHqOperations({ db: hq.db, now: hq.now }).find(
+      (o) => o.name === "update_autonomy_policy",
+    )
+    if (!op) throw new Error("update_autonomy_policy")
+    const grants = [{ hq_proposal: ["decide", "read", "create"], hq_run: ["read", "update"] }]
+    const callers: Caller[] = [
+      {
+        organizationId: founder.orgId,
+        actor: { type: "apiKey", keyId: "k" },
+        grants,
+        via: "api-key",
+      },
+      {
+        organizationId: founder.orgId,
+        actor: { type: "user", userId: founder.userId },
+        grants,
+        via: "oauth",
+      },
+      {
+        organizationId: stranger.orgId,
+        actor: { type: "user", userId: stranger.userId },
+        grants,
+        via: "session",
+      },
+    ]
+    for (const caller of callers) {
+      await expect(invoke(op, fix(), { caller }), caller.via).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      })
+    }
+    expect(await counts()).toEqual(before)
+  })
+
+  it("a non-founder session and a foreign Origin are 403 and write nothing", async () => {
+    const before = await counts()
+    expect((await post({ cookie: stranger.cookie }, fix())).status).toBe(403)
+    const res = await hq.app.request(`${BASE}/v1/autonomy/policy`, {
+      method: "POST",
+      headers: {
+        cookie: founder.cookie,
+        origin: "https://evil.example",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(fix()),
+    })
+    expect(res.status).toBe(403)
+    expect(await counts()).toEqual(before)
+  })
+
+  it("without the opt-in the save is the 400 A3 pinned; a wrong or stale value is 409; a bad one is 400; none write a version", async () => {
+    const before = await counts()
+    const bare = await post(founderCred, {
+      baseVersion: 1,
+      policy: withLevel({ sentry: "open_pr" }),
+    })
+    expect(bare.status).toBe(400)
+    expect(bare.body.error.message).toMatch(/^Policy refused: /)
+    for (const [name, body] of [
+      ["a stale baseVersion", fix({ baseVersion: 0 })],
+      ["a replaceUnreadable that is not the stored version", fix({ replaceUnreadable: 2 })],
+      ["a replaceUnreadable of 0", fix({ replaceUnreadable: 0 })],
+    ] as const) {
+      const res = await post(founderCred, body)
+      expect(res.status, name).toBe(409)
+      expect(res.body.error.code, name).toBe("CONFLICT")
+    }
+    for (const replaceUnreadable of [1.5, -1, "1", null, true]) {
+      expect((await post(founderCred, fix({ replaceUnreadable }))).status).toBe(400)
+    }
+    expect((await counts()).versions).toBe(before.versions)
+    // only the unreadable refusal of the bare call left a row
+    expect((await counts()).audit).toBe(before.audit + 1)
+  })
+
+  it("the opt-in does not skip validation: above the ceiling, a wrong shape, a string and null are 400 with one policy_refused row each and no version", async () => {
+    const bodies: unknown[] = [
+      withLevel({ sentry: "auto_merge" }),
+      { ...structuredClone(DEFAULT_POLICY), dailyCapUsd: 5 },
+      { autonomy: 7 },
+      "approve everything",
+      null,
+    ]
+    for (const policy of bodies) {
+      const before = await counts()
+      const res = await post(founderCred, fix({ policy }))
+      expect(res.status, JSON.stringify(policy)).toBe(400)
+      expect(res.body.error.message, JSON.stringify(policy)).toMatch(/^Policy refused: /)
+      const after = await counts()
+      expect(after.versions).toBe(before.versions)
+      expect(after.audit).toBe(before.audit + 1)
+    }
+    const stillBroken = await hq.call(founderCred, "GET", "/v1/autonomy/policy")
+    expect(stillBroken.status).toBe(500)
+  })
+
+  it("a founder session with a trusted Origin and the stored version replaces it: 200, version 2, readable, audited with replacedUnreadable", async () => {
+    const res = await post(founderCred, fix({ note: "repaired by hand" }))
+    expect(res.status).toBe(200)
+    expect(res.body.version).toBe(2)
+    const read = await hq.call(founderCred, "GET", "/v1/autonomy/policy")
+    expect(read.status).toBe(200)
+    expect(read.body).toMatchObject({ version: 2, updatedBy: founder.userId })
+    const audit = await hq.call(founderCred, "GET", "/v1/autonomy/audit?kind=policy_saved")
+    expect((audit.body as unknown as Json).events[0]).toMatchObject({
+      kind: "policy_saved",
+      actorId: founder.userId,
+      message: "repaired by hand",
+      detail: { replacedUnreadable: 1 },
+    })
+    // it was the one use: the stored version reads now, so the same call is a stale one
+    expect((await post(founderCred, fix())).status).toBe(409)
   })
 })

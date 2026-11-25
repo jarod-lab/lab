@@ -1,5 +1,8 @@
 import { type Caller, invoke } from "@lab/api"
 import { PERSON_ONLY_ACTIONS } from "@lab/auth"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { inArray, max } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { mayUseHq } from "../data/founders"
@@ -403,6 +406,267 @@ describe("the trust rule (real Postgres via PGlite)", () => {
       expect(
         (await hq.call(agent, "POST", "/v1/autonomy/policy/validation", { policy: null })).status,
       ).toBe(200)
+    })
+  })
+
+  describe("the kill switch (pause_agents and resume_agents)", () => {
+    const AGENT_SCOPE = {
+      hq_entry: ["read"],
+      hq_proposal: ["read", "create"],
+      hq_run: ["read", "create", "update"],
+      hq_spend: ["read", "record", "request"],
+    }
+    const WRITES = [
+      ["pause_agents", "/v1/autonomy/pause"],
+      ["resume_agents", "/v1/autonomy/resume"],
+    ] as const
+    const BASE = "http://localhost:3100"
+    const pauseRows = () =>
+      hq.db
+        .select()
+        .from(policyAudit)
+        .where(inArray(policyAudit.kind, ["paused", "resumed"]))
+    const send = (as: Parameters<typeof hq.call>[0], path: string, body: unknown = {}) =>
+      hq.call(as, "POST", path, body)
+    const getJson = async (as: Parameters<typeof hq.call>[0], path: string) =>
+      (await hq.call(as, "GET", path)).body as unknown as Record<string, unknown>
+
+    it("both operations ask for exactly the person-only action, and nothing an agent's scope holds", () => {
+      const ops = createHqOperations({ db: hq.db, now: hq.now })
+      const personOnly: Record<string, readonly string[]> = PERSON_ONLY_ACTIONS
+      expect(personOnly.hq_proposal).toContain("decide")
+      for (const [name] of WRITES) {
+        const op = ops.find((o) => o.name === name)
+        expect(op?.permissions, name).toEqual({ hq_proposal: ["decide"] })
+        expect(op?.hints, name).toMatchObject({ readOnly: false })
+        expect(op?.description, name).toMatch(/founder/i)
+        // the agent's scope reaches neither
+        for (const [resource, actions] of Object.entries(op?.permissions ?? {})) {
+          for (const action of actions as string[]) {
+            expect(
+              (AGENT_SCOPE as Record<string, string[]>)[resource] ?? [],
+              `${name} ${resource}:${action}`,
+            ).not.toContain(action)
+          }
+        }
+      }
+    })
+
+    it("front door alone: the agent's key, plain or minted with hq_proposal:decide, is stripped (Missing permission)", async () => {
+      const before = (await pauseRows()).length
+      const plain = await key(founder, AGENT_SCOPE)
+      const minted = await key(founder, {
+        ...AGENT_SCOPE,
+        hq_proposal: ["read", "create", "decide"],
+      })
+      const writer = await key(founder, { hq_run: ["read", "update", "create"] })
+      for (const [name, path] of WRITES) {
+        for (const as of [plain, minted, writer]) {
+          const res = await send(as, path, { note: "x" })
+          expect(res.status, name).toBe(403)
+          expect(res.body.error.message, name).toBe("Missing permission: hq_proposal:decide")
+        }
+      }
+      expect((await pauseRows()).length).toBe(before)
+    })
+
+    it("handler alone: a key, an OAuth caller and a signed-in non-founder are FORBIDDEN with every grant held, each by the handler's own message", async () => {
+      const before = (await pauseRows()).length
+      const ops = createHqOperations({ db: hq.db, now: hq.now })
+      const grants = [{ hq_proposal: ["decide", "read", "create"], hq_run: ["read", "update"] }]
+      const callers: [Caller, RegExp][] = [
+        [
+          {
+            organizationId: founder.orgId,
+            actor: { type: "apiKey", keyId: "k" },
+            grants,
+            via: "api-key",
+          },
+          /^Only a signed-in founder can do this/,
+        ],
+        [
+          {
+            organizationId: founder.orgId,
+            actor: { type: "user", userId: founder.userId },
+            grants,
+            via: "oauth",
+          },
+          /^Only a signed-in founder can do this/,
+        ],
+        [
+          {
+            organizationId: stranger.orgId,
+            actor: { type: "user", userId: stranger.userId },
+            grants,
+            via: "session",
+          },
+          /^Only a founder can do this/,
+        ],
+      ]
+      for (const [name] of WRITES) {
+        const op = ops.find((o) => o.name === name)
+        if (!op) throw new Error(name)
+        for (const [caller, message] of callers) {
+          await expect(invoke(op, {}, { caller }), `${name} ${caller.via}`).rejects.toMatchObject({
+            code: "FORBIDDEN",
+            message: expect.stringMatching(message),
+          })
+        }
+      }
+      expect((await pauseRows()).length).toBe(before)
+    })
+
+    it("a non-founder's session and a founder's write from a foreign Origin are 403", async () => {
+      const before = (await pauseRows()).length
+      for (const [, path] of WRITES) {
+        expect((await send({ cookie: stranger.cookie }, path)).status, path).toBe(403)
+        expect((await send({ cookie: imposter.cookie }, path)).status, path).toBe(403)
+        const res = await hq.app.request(`${BASE}${path}`, {
+          method: "POST",
+          headers: {
+            cookie: founder.cookie,
+            origin: "https://evil.example",
+            "content-type": "application/json",
+          },
+          body: "{}",
+        })
+        expect(res.status, path).toBe(403)
+      }
+      expect((await pauseRows()).length).toBe(before)
+    })
+
+    it("a founder session with a trusted Origin gets 200: pause, pause again, resume, resume again", async () => {
+      const as = { cookie: founder.cookie }
+      await send(as, "/v1/autonomy/resume")
+      const start = (await pauseRows()).length
+      const paused = await send(as, "/v1/autonomy/pause", { note: "stand down" })
+      expect(paused.status).toBe(200)
+      expect(paused.body).toEqual({
+        paused: true,
+        since: hq.now().toISOString(),
+        by: founder.userId,
+        changed: true,
+      })
+      const again = await send(as, "/v1/autonomy/pause", { note: "again" })
+      expect(again.body).toEqual({ ...paused.body, changed: false })
+      expect((await pauseRows()).length).toBe(start + 1)
+      const resumed = await send(as, "/v1/autonomy/resume")
+      expect(resumed.body).toEqual({ paused: false, changed: true })
+      expect((await send(as, "/v1/autonomy/resume")).body).toEqual({
+        paused: false,
+        changed: false,
+      })
+      expect((await pauseRows()).length).toBe(start + 2)
+    })
+
+    it("the saved actor is the founder's id whatever the body says, and the input is only a note of at most 500 characters", async () => {
+      const startSeq =
+        (await hq.db.select({ s: max(policyAudit.seq) }).from(policyAudit))[0]?.s ?? 0
+      const ops = createHqOperations({ db: hq.db, now: hq.now })
+      for (const [name, path] of WRITES) {
+        const op = ops.find((o) => o.name === name)
+        if (!op) throw new Error(name)
+        expect(Object.keys((op.input as unknown as { shape: object }).shape), name).toEqual([
+          "note",
+        ])
+        const res = await send({ cookie: founder.cookie }, path, {
+          founderId: "someone-else",
+          actor: { type: "system", id: "system:tuning" },
+          paused: false,
+        })
+        expect(res.status, name).toBe(200)
+      }
+      const written = (await pauseRows()).filter((r) => r.seq > startSeq)
+      expect(written.length).toBeGreaterThan(0)
+      for (const row of written) {
+        expect(row.actorType).toBe("founder")
+        expect(row.actorId).toBe(founder.userId)
+      }
+      expect(
+        (await send({ cookie: founder.cookie }, "/v1/autonomy/pause", { note: "x".repeat(501) }))
+          .status,
+      ).toBe(400)
+      expect(
+        (await send({ cookie: founder.cookie }, "/v1/autonomy/resume", { note: "x".repeat(501) }))
+          .status,
+      ).toBe(400)
+      await send({ cookie: founder.cookie }, "/v1/autonomy/resume")
+    })
+
+    it("get_autonomy_policy.pause and get_factory_status.autonomy.paused follow it, for a founder and for the agent's key", async () => {
+      const as = { cookie: founder.cookie }
+      const agent = await key(founder, AGENT_SCOPE)
+      await send(as, "/v1/autonomy/resume")
+      for (const reader of [as, agent]) {
+        const idle = await getJson(reader, "/v1/autonomy/policy")
+        expect(idle.pause).toEqual({ paused: false, since: null, by: null, note: null })
+        const status = await getJson(reader, "/v1/factory/status")
+        expect(status.autonomy).toEqual({ paused: false })
+      }
+      await send(as, "/v1/autonomy/pause", { note: "hold" })
+      for (const reader of [as, agent]) {
+        const held = await getJson(reader, "/v1/autonomy/policy")
+        expect(held.pause).toEqual({
+          paused: true,
+          since: hq.now().toISOString(),
+          by: founder.userId,
+          note: "hold",
+        })
+        expect(held.autopilot).toMatchObject({ on: false })
+        const status = await getJson(reader, "/v1/factory/status")
+        expect(status.autonomy).toEqual({ paused: true })
+      }
+      await send(as, "/v1/autonomy/resume")
+    })
+
+    it("both are in OpenAPI, llms.txt and MCP tools/list for a founder, and a key never sees them; calling one by name is refused", async () => {
+      const doc = (await (await hq.app.request(`${BASE}/openapi.json`)).json()) as {
+        paths: Record<string, Record<string, unknown>>
+      }
+      for (const [, path] of WRITES) expect(doc.paths[path]?.post, path).toBeDefined()
+      const llms = await (await hq.app.request(`${BASE}/llms.txt`)).text()
+      const connect = async (credentials: { cookie: string } | { key: string }) => {
+        const client = new Client({ name: "test", version: "1.0.0" })
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+            fetch: async (url, init) => {
+              const headers = new Headers(init?.headers)
+              if ("cookie" in credentials) {
+                headers.set("cookie", credentials.cookie)
+                headers.set("origin", BASE)
+              } else headers.set("x-api-key", credentials.key)
+              return hq.app.request(String(url), { ...init, headers })
+            },
+          }),
+        )
+        return client
+      }
+      const person = await connect({ cookie: founder.cookie })
+      const seen = (await person.listTools()).tools.map((t) => t.name)
+      await person.close()
+      for (const [name] of WRITES) {
+        expect(llms, name).toContain(name)
+        expect(seen, name).toContain(name)
+      }
+      const before = (await pauseRows()).length
+      for (const as of [
+        await key(founder, AGENT_SCOPE),
+        await key(founder, { ...AGENT_SCOPE, hq_proposal: ["read", "create", "decide"] }),
+      ]) {
+        const client = await connect(as)
+        const tools = (await client.listTools()).tools.map((t) => t.name)
+        for (const [name] of WRITES) {
+          expect(tools, name).not.toContain(name)
+          const result = (await client.callTool({ name, arguments: {} })) as {
+            isError?: boolean
+            content: { text: string }[]
+          }
+          expect(result.isError, name).toBe(true)
+          expect(result.content[0]?.text, name).toContain("Missing permission: hq_proposal:decide")
+        }
+        await client.close()
+      }
+      expect((await pauseRows()).length).toBe(before)
     })
   })
 

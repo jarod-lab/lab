@@ -8,7 +8,7 @@
 // high-water mark.
 import type { Database } from "@lab/db"
 import { AppError } from "@lab/errors"
-import { and, desc, eq, gt, inArray, lt, type SQL, sql } from "drizzle-orm"
+import { and, desc, eq, gt, lt, type SQL, sql } from "drizzle-orm"
 
 import { policyAudit, POLICY_AUDIT_KINDS, type PolicyAuditKind } from "../db/schema"
 import type { RefusalReason, Violation } from "../policy/types"
@@ -161,33 +161,11 @@ export async function listAudit(
   }
 }
 
-export interface PauseState {
-  paused: boolean
-  since: Date | null
-  by: string | null
-  note: string | null
-}
-
 /**
- * The pause state: the newest `paused` or `resumed` row by `seq`. A read only; the kill switch's
- * writes (and the lock that makes `seq` order commit order) are the pause node's.
+ * A3's name for the pause read, kept so its tests and callers still resolve: the one reader is
+ * `readPause` in pause.ts, which owns the kill switch's reads, writes and lock.
  */
-export async function readPauseState(db: Db): Promise<PauseState> {
-  const [row] = await db
-    .select()
-    .from(policyAudit)
-    .where(inArray(policyAudit.kind, ["paused", "resumed"]))
-    .orderBy(desc(policyAudit.seq))
-    .limit(1)
-  if (!row || row.kind !== "paused") return { paused: false, since: null, by: null, note: null }
-  const fromDetail = row.detail?.note
-  return {
-    paused: true,
-    since: row.at,
-    by: row.actorId,
-    note: typeof fromDetail === "string" ? fromDetail : row.message,
-  }
-}
+export { readPause as readPauseState, type PauseState } from "./pause"
 
 /** A violation as stored and shown: path and message cut, the rule as is. */
 const storedViolation = (v: Violation) => ({

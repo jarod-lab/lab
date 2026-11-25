@@ -1,7 +1,7 @@
 -- The history rule, at the database: a saved policy, an audit row, a readiness result, an
 -- attestation and a setup request are never updated or deleted, whoever asks. Only an insert
 -- changes what the history says. (TRUNCATE is left to the database owner.) A probe request is
--- the one exception: only `fulfilled_at` may be set, and it is never deleted.
+-- the one exception: only `fulfilled_at` may be set, once, and it is never deleted.
 CREATE FUNCTION "hq"."autonomy_policies_append_only"() RETURNS trigger AS $$
 BEGIN
 	RAISE EXCEPTION 'hq.autonomy_policies is append-only: a policy version is never updated or deleted'
@@ -57,13 +57,20 @@ CREATE TRIGGER "readiness_setups_append_only"
 	BEFORE UPDATE OR DELETE ON "hq"."readiness_setups"
 	FOR EACH ROW EXECUTE FUNCTION "hq"."readiness_setups_append_only"();
 --> statement-breakpoint
+-- An allow-list: every column but fulfilled_at must be unchanged (whatever columns a later
+-- migration adds), and an already fulfilled request is not touched again. In a delete NEW is null,
+-- so to_jsonb(NEW) is null and differs from the old row: a delete is refused by the same test.
 CREATE FUNCTION "hq"."readiness_probe_requests_frozen"() RETURNS trigger AS $$
 BEGIN
-	RAISE EXCEPTION 'hq.readiness_probe_requests: only fulfilled_at is ever changed, and a request is never deleted'
-		USING ERRCODE = 'restrict_violation';
+	IF OLD.fulfilled_at IS NOT NULL
+		OR (to_jsonb(NEW) - 'fulfilled_at') IS DISTINCT FROM (to_jsonb(OLD) - 'fulfilled_at') THEN
+		RAISE EXCEPTION 'hq.readiness_probe_requests: a request is never deleted, only fulfilled_at is set, and only once'
+			USING ERRCODE = 'restrict_violation';
+	END IF;
+	RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 --> statement-breakpoint
 CREATE TRIGGER "readiness_probe_requests_frozen"
-	BEFORE UPDATE OF "id", "repo", "requested_by", "requested_at" OR DELETE ON "hq"."readiness_probe_requests"
+	BEFORE UPDATE OR DELETE ON "hq"."readiness_probe_requests"
 	FOR EACH ROW EXECUTE FUNCTION "hq"."readiness_probe_requests_frozen"();

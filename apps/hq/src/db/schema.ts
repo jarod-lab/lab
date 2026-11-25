@@ -17,8 +17,6 @@ import {
 
 // The work pipeline's vocabulary lives in the pure machine; the schema imports it, never the
 // reverse. Text enums are TypeScript-only (no database enum type), so a new value costs no migration.
-import { JOURNEY_ID_PATTERN } from "../policy/constants"
-import type { PolicyConfig, ProbeStatus, ReadinessCheckId } from "../policy/types"
 import {
   ATTEMPT_KINDS,
   ATTEMPT_RESULTS,
@@ -33,12 +31,16 @@ import {
   MERGE_APPROVAL_STATUSES,
   PULL_REQUEST_STATES,
   type PullRequestCheck,
-  QUESTION_STATUSES,
   type QuestionOptionInput,
+  QUESTION_STATUSES,
   REVIEWER_VERDICTS,
   WINDOW_STATUSES,
   WORK_EVENT_KINDS,
 } from "../work/types"
+
+// Phase 5: the policy vocabulary. The schema imports it, never the reverse.
+import { JOURNEY_ID_PATTERN } from "../policy/constants"
+import type { PolicyConfig, ProbeStatus, ReadinessCheckId } from "../policy/types"
 
 /**
  * hq's own tables live in the `hq` Postgres schema, beside starter's auth tables in `public`

@@ -9,6 +9,7 @@ import { JOURNEY_ID_PATTERN } from "../policy/constants"
 import { READINESS_CHECKS } from "../policy/readiness"
 import type { ProbeStatus, ReadinessCheckId } from "../policy/types"
 import { createHqTestDb } from "../testing"
+import { type Catalog, catalogViolations, SEED_0005, SEED_WORK } from "./catalog-oracle"
 import { HQ_MIGRATIONS_FOLDER } from "./migrations"
 import * as schema from "./schema"
 
@@ -126,6 +127,9 @@ function onlyAddsViolations(text: string): string[] {
     }
     const body = /\$\$([\s\S]*)\$\$/.exec(chunk)?.[1]
     if (body !== undefined && BODY_FORBIDDEN.test(body)) found.push(`function body: ${body}`)
+    // INHERITS (or an INHERIT subcommand) makes every read of an existing table include a new one.
+    if (/\bINHERITS?\b/i.test(chunk.replace(/\$\$[\s\S]*\$\$/, "")))
+      found.push(`inheritance: ${chunk.slice(0, 80)}`)
   }
   return found
 }
@@ -202,6 +206,20 @@ describe("the policy migrations (files)", () => {
     expect(
       onlyAddsViolations(`-- note\rALTER TABLE hq.entries ADD COLUMN x text;\n${real}`),
     ).not.toEqual([])
+    // The two forms the oracle caught in Phase 4: INHERITS on a CREATE TABLE of ours, and an
+    // INHERIT subcommand that makes one of ours a child of an existing table.
+    const tables = read(entries[a]?.tag ?? "")
+    expect(onlyAddsViolations(tables)).toEqual([])
+    expect(
+      onlyAddsViolations(inheritsMutant(tables)),
+      "INHERITS appended to a CREATE TABLE of ours",
+    ).not.toEqual([])
+    expect(
+      onlyAddsViolations(
+        `${tables}\n--> statement-breakpoint\nALTER TABLE "hq"."readiness_setups" ADD CONSTRAINT "k" CHECK (true), INHERIT "hq"."entries";`,
+      ),
+      "an INHERIT subcommand",
+    ).not.toEqual([])
     expect(
       onlyAddsViolations(real.replace("RAISE EXCEPTION", "DELETE FROM hq.spend; RAISE EXCEPTION")),
     ).not.toEqual([])
@@ -215,6 +233,111 @@ describe("the policy migrations (files)", () => {
       )
     }
   })
+})
+
+/** 0008's own readiness_results CREATE TABLE, with ` INHERITS ("hq"."entries")` before the `;`. */
+function inheritsMutant(m1: string): string {
+  const mutated = m1.replace(
+    '"recorded_by" text NOT NULL\n);',
+    '"recorded_by" text NOT NULL\n) INHERITS ("hq"."entries");',
+  )
+  expect(mutated, "the INHERITS mutant applied").not.toBe(m1)
+  return mutated
+}
+
+const TRIGGERS = TABLES.map((t) => ({
+  table: t.name,
+  name: t.appendOnly ? `${t.name}_append_only` : `${t.name}_frozen`,
+}))
+
+/** The oracle's spec for the two real migrations, with texts replaceable for a mutant. */
+function policyCatalog(over: { m1?: string; m2?: string; extraChunks?: string[] } = {}) {
+  const { entries, a, b } = policyEntries()
+  const m1 = over.m1 ?? read(entries[a]?.tag ?? "")
+  const m2 = over.m2 ?? read(entries[b]?.tag ?? "")
+  return catalogViolations({
+    // Every journal entry before 0008, found by name (not a count): work tables included.
+    baseline: entries.slice(0, a).map((e) => e.tag),
+    seed: SEED_0005 + SEED_WORK,
+    apply: [m1, m2, ...(over.extraChunks ?? [])],
+    newTables: [...NEW_TABLES],
+    newSequences: ["hq.policy_audit_seq_seq"],
+    newTriggers: TRIGGERS,
+    newFunctions: TRIGGERS.map((t) => t.name),
+    newIndexes: [
+      "policy_audit_kind_seq_idx",
+      "readiness_results_repo_check_probed_idx",
+      "readiness_setups_repo_check_idx",
+    ],
+    extra: (added: Catalog) => {
+      const own = (added.constraints ?? [])
+        .filter((r) => r.t === "hq.readiness_setups")
+        .map((r) => r.d.split(" ")[0])
+      return ["readiness_setups_item_id_work_items_id_fk", "readiness_setups_journey_id_slug"]
+        .filter((n) => !own.includes(n))
+        .map((n) => `constraints: ${n} is not a new constraint of hq.readiness_setups`)
+    },
+  })
+}
+
+describe("the policy migrations (the catalog, as Postgres reads it)", () => {
+  it("the catalog: <M1> and <M2> change nothing that existed and add only the six policy tables", async () => {
+    expect(await policyCatalog()).toEqual([])
+  }, 120_000)
+
+  it("the catalog test refuses what only Postgres's own reading reveals", async () => {
+    const { entries, a, b } = policyEntries()
+    const m1 = read(entries[a]?.tag ?? "")
+    const m2 = read(entries[b]?.tag ?? "")
+    const chunk = (sqlText: string) => `${m2}\n--> statement-breakpoint\n${sqlText}`
+    const mutants: Record<string, { over: Parameters<typeof policyCatalog>[0]; expect: RegExp }> = {
+      // The exact statement a text allowlist accepted: INHERITS before the `;` of our own table.
+      "INHERITS appended to readiness_results": {
+        over: { m1: inheritsMutant(m1) },
+        expect: /inherits: unexpected/,
+      },
+      // INHERIT as an ALTER TABLE subcommand makes every read of hq.entries include a new table.
+      "an INHERIT subcommand onto an existing table": {
+        over: {
+          m2: chunk(
+            `CREATE TABLE "hq"."policy_kids" ("id" text NOT NULL, "kind" text NOT NULL, "slug" text NOT NULL, "created_at" timestamp with time zone NOT NULL);\n--> statement-breakpoint\nALTER TABLE "hq"."policy_kids" ADD CONSTRAINT "k" CHECK (true), INHERIT "hq"."entries";`,
+          ),
+        },
+        expect: /inherits: unexpected/,
+      },
+      "an UPDATE of an existing table": {
+        over: { m2: chunk("UPDATE hq.work_items SET title = 'x';") },
+        expect: /rows: hq\.work_items changed/,
+      },
+      "a replaced trigger function": {
+        over: {
+          m2: chunk(
+            'CREATE OR REPLACE FUNCTION "hq"."work_item_events_append_only"() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;',
+          ),
+        },
+        expect: /functions: changed or removed/,
+      },
+      // Specific to a migration made of triggers: switching one on an old table off.
+      "a disabled trigger on an existing table": {
+        over: {
+          m2: chunk(
+            'ALTER TABLE "hq"."work_item_events" DISABLE TRIGGER "work_item_events_append_only";',
+          ),
+        },
+        expect: /triggers: changed or removed/,
+      },
+      // A carriage return ends a `--` comment in Postgres: the ALTER below is a statement.
+      "a carriage return in a header comment": {
+        over: { m2: `-- note\rALTER TABLE hq.entries ADD COLUMN x text;\n${m2}` },
+        expect: /columns: added to an existing table: hq\.entries/,
+      },
+    }
+    for (const [name, mutant] of Object.entries(mutants)) {
+      const violations = await policyCatalog(mutant.over)
+      expect(violations, name).not.toEqual([])
+      expect(violations.join("\n"), name).toMatch(mutant.expect)
+    }
+  }, 300_000)
 })
 
 describe("the policy tables (types)", () => {
@@ -500,28 +623,56 @@ describe("the policy tables (in-process Postgres)", () => {
   })
 
   it("readiness_probe_requests allows setting fulfilled_at and nothing else is append-only there", async () => {
-    await insert.readiness_probe_requests("p1")
-    await run(sql`UPDATE hq.readiness_probe_requests SET fulfilled_at = ${at} WHERE id = 'p1'`)
-    expect(
-      await rows(sql`SELECT fulfilled_at IS NOT NULL AS done FROM hq.readiness_probe_requests`),
-    ).toEqual([{ done: true }])
+    const ask = (id: string) => insert.readiness_probe_requests(id)
+    const read = (id: string) =>
+      rows(sql`SELECT id, repo, requested_by, fulfilled_at FROM hq.readiness_probe_requests
+        WHERE id = ${id}`)
+    await ask("p1")
+    // An unfulfilled request: nothing but fulfilled_at changes (an allow-list over every column).
     for (const column of [
-      "id = 'p2'",
+      "id = 'p9'",
       "repo = 'o/x'",
       "requested_by = 'x'",
-      `requested_at = '${at}'`,
+      `requested_at = '2031-01-01T00:00:00Z'`,
     ]) {
       const refused = await refusal(
         sql`UPDATE hq.readiness_probe_requests SET ${sql.raw(column)} WHERE id = 'p1'`,
       )
       expect(refused.code, column).toBe("23001")
       expect(refused.message, column).toMatch(/readiness_probe_requests/)
+      // Together with fulfilled_at, still refused.
+      const both = await refusal(
+        sql`UPDATE hq.readiness_probe_requests SET ${sql.raw(column)}, fulfilled_at = ${at}
+          WHERE id = 'p1'`,
+      )
+      expect(both.code, `${column} with fulfilled_at`).toBe("23001")
     }
-    const del = await refusal(sql`DELETE FROM hq.readiness_probe_requests WHERE id = 'p1'`)
-    expect(del.code).toBe("23001")
-    expect(await rows(sql`SELECT id, repo, requested_by FROM hq.readiness_probe_requests`)).toEqual(
-      [{ id: "p1", repo: "o/r", requested_by: "founder-1" }],
-    )
+    // A statement that changes nothing is allowed, and setting fulfilled_at is.
+    await run(sql`UPDATE hq.readiness_probe_requests SET fulfilled_at = NULL WHERE id = 'p1'`)
+    await run(sql`UPDATE hq.readiness_probe_requests SET fulfilled_at = ${at} WHERE id = 'p1'`)
+    expect((await read("p1"))[0]?.fulfilled_at).not.toBeNull()
+    const first = (await read("p1"))[0]?.fulfilled_at
+    // One way: set back to NULL, moved, or fulfilled a second time (even to the same instant).
+    for (const value of ["NULL", "'2031-01-01T00:00:00Z'", `'${at}'`]) {
+      const refused = await refusal(
+        sql`UPDATE hq.readiness_probe_requests SET fulfilled_at = ${sql.raw(value)}
+          WHERE id = 'p1'`,
+      )
+      expect(refused.code, value).toBe("23001")
+      expect(refused.message, value).toMatch(/only once/)
+    }
+    expect((await read("p1"))[0]?.fulfilled_at).toEqual(first)
+    // Never deleted, fulfilled or not.
+    await ask("p2")
+    for (const id of ["p1", "p2"]) {
+      const del = await refusal(sql`DELETE FROM hq.readiness_probe_requests WHERE id = ${id}`)
+      expect(del.code, id).toBe("23001")
+      expect(del.message, id).toMatch(/never deleted/)
+    }
+    expect(await rows(sql`SELECT id FROM hq.readiness_probe_requests ORDER BY id`)).toEqual([
+      { id: "p1" },
+      { id: "p2" },
+    ])
   })
 
   it("a setup needs a real work item (foreign key)", async () => {

@@ -123,6 +123,15 @@ export type WorkState =
   | "reopened"
   | "stopped"
 export type AttemptKind = "investigate" | "fix"
+
+/** What `check_attempt_start` answers (apps/hq/src/operations/enforce.ts): always a 200 for a readable item. */
+const attemptCheckReply = z.object({
+  allowed: z.boolean(),
+  reason: z.string().nullable(),
+  message: z.string().nullable(),
+  attemptLimit: z.number().nullable(),
+})
+export type AttemptCheck = z.infer<typeof attemptCheckReply>
 export type AttemptStatus = "requested" | "running" | "finished"
 export type AttemptResult =
   | "investigated"
@@ -485,6 +494,18 @@ export interface HqClient {
     runId?: string
     externalRef?: string
   }): Promise<AttemptView>
+  /**
+   * Asks hq whether a station may start or continue work now (pause, the day's count, the item's
+   * attempts). It reserves nothing and changes no state; a refusal writes one audit row in hq. With
+   * no `itemRef` or no `station` only the pause and the day's count are asked; with the call's own
+   * `externalRef` a replay is recognised and only a pause refuses it. An unknown item is a 404 and
+   * a malformed reference a 400: both throw, and the caller treats them as a refusal.
+   */
+  checkAttemptStart(input: {
+    itemRef?: string
+    station?: "analyst" | "implementer" | "reviewer"
+    externalRef?: string
+  }): Promise<AttemptCheck>
   listWorkItems(input: {
     state?: WorkState
     query?: string
@@ -626,6 +647,8 @@ export function createHqClient(options: HqClientOptions): HqClient {
       call("POST", `/v1/work-items/${enc(itemId)}/attempts`, attemptViewReply, body),
     claimAttempt: ({ attemptId, ...body }) =>
       call("POST", `/v1/attempts/${enc(attemptId)}/claim`, attemptViewReply, body),
+    checkAttemptStart: (input) =>
+      call("POST", "/v1/autonomy/attempt-checks", attemptCheckReply, input),
     listWorkItems: (input) =>
       call(
         "GET",

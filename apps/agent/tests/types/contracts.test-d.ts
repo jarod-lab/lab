@@ -285,7 +285,7 @@ describe("shell command contracts", () => {
     type Options = Parameters<typeof bashTool>[0]
     expectTypeOf<Options["role"]>().toEqualTypeOf<ShellRole>()
     expectTypeOf<Options["environment"]>().not.toBeAny()
-    expectTypeOf<OptionalKeys<Options>>().toEqualTypeOf<"lease" | "shell">()
+    expectTypeOf<OptionalKeys<Options>>().toEqualTypeOf<"lease" | "push" | "shell">()
     expectTypeOf<Exclude<keyof Options, OptionalKeys<Options>>>().toEqualTypeOf<
       "environment" | "role"
     >()

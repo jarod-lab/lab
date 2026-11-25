@@ -4,7 +4,7 @@ import { mintScopedToken } from "../github/lease.js"
 import { createHqClient, HqError, type HqClient, type ReadinessRepoRow } from "../hq/client.js"
 import { log } from "../log.js"
 import { createReadinessGitHub, type ReadinessGitHub } from "./github.js"
-import { probeAll, READINESS_CHECK_IDS } from "./probes.js"
+import { probeRepo, READINESS_CHECK_IDS } from "./probes.js"
 
 /**
  * Running the readiness probes and recording what they found.
@@ -56,9 +56,17 @@ export interface RunDeps {
  * @throws What hq's record call throws (the scheduled caller catches it). The probes themselves
  * never throw.
  */
-export async function runReadinessProbes(deps: RunDeps): Promise<{ recorded: number }> {
+export async function runReadinessProbes(
+  deps: RunDeps,
+): Promise<{ recorded: number; tokenFailed?: true }> {
   const repo = deps.repo.toLowerCase()
-  const results = await probeAll(deps.gh, repo, deps.now)
+  const { results, tokenFailed } = await probeRepo(deps.gh, repo, deps.now)
+  if (tokenFailed) {
+    // The factory could not read GitHub at all. Seven `unknown` results would only replace the
+    // earlier evidence (a fresh `missing` that clamps, say) with nothing about the repo, so record
+    // none and keep what hq has; the next fire tries again.
+    return { recorded: 0, tokenFailed: true }
+  }
   return deps.hq.recordReadinessResults({ repo, results })
 }
 
@@ -76,6 +84,7 @@ export type DueReason =
   | "fresh"
   | "unknown_repo"
   | "hq_unavailable"
+  | "token_failed"
   | "record_failed"
   | "probe_failed"
 
@@ -128,8 +137,11 @@ export async function runDueProbes(deps: DueDeps): Promise<DueOutcome> {
     return { ran: false, recorded: 0, reason: "probe_failed" }
   }
   try {
-    const { recorded } = await runReadinessProbes({ hq: deps.hq, gh, repo, now })
-    return { ran: true, recorded, reason }
+    const outcome = await runReadinessProbes({ hq: deps.hq, gh, repo, now })
+    if (outcome.tokenFailed) {
+      return { ran: true, recorded: 0, reason: "token_failed" }
+    }
+    return { ran: true, recorded: outcome.recorded, reason }
   } catch (error) {
     warn("readiness_probes_record_failed", error)
     return { ran: true, recorded: 0, reason: "record_failed" }

@@ -75,13 +75,12 @@ const CI_READS = ["actions:read", "checks:read", "statuses:read"] as const
  *   something a deployer turns on, not something a branch push comes with.
  * - `repo-probe`: the readiness probes, which only read repository files and
  *   workflow runs (`lib/readiness/github.ts`, the one place that leases it).
- *   Read permissions only, minted strict, and never the commit statuses.
+ *   Read permissions only, minted strict: file contents (required) and workflow
+ *   runs (optional). Nothing the probes do needs more, and the factory App holds
+ *   no Deployments grant, which a request naming it would be refused for.
  */
 export const TOKEN_SCOPES: Readonly<Record<TokenScope, ScopePermissions>> = {
-  "repo-probe": {
-    optional: ["actions:read", "deployments:read"],
-    required: ["contents:read", "pull_requests:read"],
-  },
+  "repo-probe": { optional: ["actions:read"], required: ["contents:read"] },
   "repo-push": { optional: [], required: ["contents:write"] },
   "repo-read": {
     optional: CI_READS,

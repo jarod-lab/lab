@@ -5,6 +5,7 @@ import {
   contentsFileReply,
   createReadinessGitHub,
   type ReadinessGitHub,
+  repoReply,
   workflowRunsReply,
 } from "#lib/readiness/github.js"
 
@@ -28,6 +29,7 @@ export const REAL = JSON.parse(
   workflowRuns: { total_count: number; workflow_runs: Record<string, unknown>[] }
   scheduleRuns: { total_count: number; workflow_runs: unknown[] }
   notFound: Record<string, unknown>
+  repo: Record<string, unknown>
 }
 
 export const NOW = new Date("2026-11-25T12:00:00Z")
@@ -38,6 +40,8 @@ export interface FakeRun {
   at: string
   conclusion: string | null
   event?: string
+  /** The branch the run was on; the default branch (main) when left out. */
+  branch?: string
 }
 
 export interface RepoState {
@@ -93,6 +97,7 @@ const runReply = (run: FakeRun, n: number) => ({
   ...(REAL.workflowRuns.workflow_runs[0] as Record<string, unknown>),
   id: 1_000 + n,
   event: run.event ?? "schedule",
+  head_branch: run.branch ?? "main",
   status: "completed",
   conclusion: run.conclusion,
   created_at: run.at,
@@ -116,7 +121,7 @@ export function restFake(state: RepoState, repo = "acme/widgets"): Fake {
   const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(urlOf(input))
     const method = init?.method ?? "GET"
-    const path = decodeURIComponent(url.pathname)
+    const path = decodeURIComponent(url.pathname).replace(/\/$/, "")
     calls.push({ method, url: `${url.pathname}${url.search}` })
     const fault =
       state.failAll ?? Object.entries(state.failPaths ?? {}).find(([k]) => path.includes(k))?.[1]
@@ -128,6 +133,9 @@ export function restFake(state: RepoState, repo = "acme/widgets"): Fake {
     }
     if (method !== "GET") {
       return json({ message: "a probe wrote" }, 500)
+    }
+    if (path === base) {
+      return json(repoReply.parse({ ...REAL.repo, full_name: repo, default_branch: "main" }))
     }
     if (path.startsWith(`${base}/contents/`)) {
       const wanted = path.slice(`${base}/contents/`.length)
@@ -159,8 +167,11 @@ export function restFake(state: RepoState, repo = "acme/widgets"): Fake {
         return errorReply(404)
       }
       const event = url.searchParams.get("event")
+      const branch = url.searchParams.get("branch")
       const wanted = (state.runs?.[file] ?? []).filter(
-        (r) => event === null || (r.event ?? "schedule") === event,
+        (r) =>
+          (event === null || (r.event ?? "schedule") === event) &&
+          (branch === null || (r.branch ?? "main") === branch),
       )
       const perPage = Number(url.searchParams.get("per_page") ?? "30")
       const shown = wanted.slice(0, perPage)

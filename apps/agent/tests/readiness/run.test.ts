@@ -16,9 +16,10 @@ import {
   runReadinessProbes,
   runScheduledReadinessProbes,
 } from "#lib/readiness/run.js"
+import { createReadinessGitHub } from "#lib/readiness/github.js"
 import schedule from "../../agent/schedules/readiness-probes.js"
 import { createHqFixture, type HqFixture } from "../hq/hq-fixture.js"
-import { FULL_REPO, ghOver, NOW } from "./support.js"
+import { FULL_REPO, ghOver, NOW, restFake } from "./support.js"
 
 /**
  * Running the probes and recording them: hq is the real one (its registry, its guards, PGlite), the
@@ -349,6 +350,33 @@ describe("runDueProbes", () => {
       recorded: 0,
       reason: "probe_failed",
     })
+  })
+
+  test("when the GitHub token cannot be minted nothing is recorded, the earlier evidence is kept, and the failure is logged", async () => {
+    hq.newDay()
+    await runDueProbes(deps())
+    hq.newDay()
+    const before = JSON.stringify(await hq.client.getReadiness({ repo: REPO }))
+    const record = vi.spyOn(hq.client, "recordReadinessResults")
+    const failing = deps({
+      createGh: () =>
+        createReadinessGitHub({
+          fetch: restFake({}).fetch,
+          mint: async () => {
+            throw new Error("The GitHub App private key could not be read")
+          },
+          repo: REPO,
+        }),
+    })
+    expect(await runDueProbes(failing)).toEqual({ ran: true, recorded: 0, reason: "token_failed" })
+    expect(record).not.toHaveBeenCalled()
+    expect(JSON.stringify(await hq.client.getReadiness({ repo: REPO }))).toBe(before)
+    expect(warn).toHaveBeenCalledWith(
+      "readiness: the probe token could not be minted",
+      expect.objectContaining({ message: expect.stringContaining("private key") }),
+    )
+    // The next fire asks again: the request is still due.
+    expect(await runDueProbes(deps())).toMatchObject({ ran: true, recorded: 10 })
   })
 
   test("it runs while agents are paused: probes start no attempt, make no model call and spend nothing", async () => {

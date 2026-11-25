@@ -1,5 +1,6 @@
 import { z } from "zod"
 import type { MintDependencies, mintScopedToken } from "../github/lease.js"
+import { log } from "../log.js"
 
 /**
  * The read-only GitHub the readiness probes look through.
@@ -28,11 +29,28 @@ export class ReadinessGitHubError extends Error {
   }
 }
 
+/** The token for the probes could not be minted: the factory's fault, not evidence about the repo. */
+export class ReadinessTokenError extends ReadinessGitHubError {
+  constructor() {
+    super("a GitHub token for the probes could not be minted", 0)
+    this.name = "ReadinessTokenError"
+  }
+}
+
 export interface WorkflowRun {
   /** When the run started (or was created), ISO 8601. */
   at: string
   /** `success`, `failure`, ... and null while it has not finished. */
   conclusion: string | null
+  /** What started it: `push`, `schedule`, `workflow_dispatch`, `pull_request`, ... */
+  event: string
+  /** The branch it ran on (`head_branch`); null when GitHub gives none. */
+  branch: string | null
+}
+
+export interface WorkflowRunFilter {
+  event?: string
+  branch?: string
 }
 
 export interface ReadinessGitHub {
@@ -40,8 +58,10 @@ export interface ReadinessGitHub {
   getFile(path: string): Promise<string | null>
   /** The names in a directory; empty when there is no such directory (404) or the path is a file. */
   listDir(path: string): Promise<string[]>
-  /** The newest runs of a workflow file (a name such as `e2e.yml`), optionally of one event. A 404 throws. */
-  listWorkflowRuns(file: string, event?: string): Promise<WorkflowRun[]>
+  /** The repository's default branch (`GET repos/<r>`, which needs no permission beyond the token). */
+  defaultBranch(): Promise<string>
+  /** The newest runs of a workflow file (a name such as `e2e.yml`), optionally of one event or branch. A 404 throws. */
+  listWorkflowRuns(file: string, filter?: WorkflowRunFilter): Promise<WorkflowRun[]>
 }
 
 /** GET contents/<file>: the keys read here; GitHub sends more and they are ignored. */
@@ -71,11 +91,15 @@ export const workflowRunsReply = z
           run_started_at: z.string().nullish(),
           conclusion: z.string().nullable(),
           event: z.string(),
+          head_branch: z.string().nullish(),
         })
         .passthrough(),
     ),
   })
   .passthrough()
+
+/** GET repos/<r>: only the default branch is read. */
+export const repoReply = z.object({ default_branch: z.string().min(1) }).passthrough()
 
 export interface ReadinessGitHubDeps {
   fetch: typeof fetch
@@ -112,9 +136,19 @@ export function createReadinessGitHub(deps: ReadinessGitHubDeps): ReadinessGitHu
     let authorization: string
     try {
       authorization = `Bearer ${await bearer()}`
-    } catch {
-      // The reason can name the App's configuration; the status of a refusal is 0.
-      throw new ReadinessGitHubError("a GitHub token for the probes could not be minted", 0)
+    } catch (error) {
+      // Logged, because a factory fault (the App's key, its installation, a permission it does not
+      // hold) would otherwise be only "could not be minted" in a result. The message is the mint's
+      // own: the App's and GitHub's text, never a token or a key (app-token.ts), and capped.
+      try {
+        log.warn("readiness: the probe token could not be minted", {
+          error: error instanceof Error ? error.name : typeof error,
+          message: error instanceof Error ? error.message.slice(0, 300) : "",
+        })
+      } catch {
+        // Logging is best effort here.
+      }
+      throw new ReadinessTokenError()
     }
     let response: Response
     try {
@@ -180,8 +214,12 @@ export function createReadinessGitHub(deps: ReadinessGitHubDeps): ReadinessGitHu
       )
       return Array.isArray(reply) ? reply.map((entry) => entry.name) : []
     },
-    listWorkflowRuns: async (file, event) => {
-      const query = `?per_page=${RUNS_PER_PAGE}${event === undefined ? "" : `&event=${encodeURIComponent(event)}`}`
+    defaultBranch: async () => (await get("", repoReply, notFound)).default_branch,
+    listWorkflowRuns: async (file, filter = {}) => {
+      const query =
+        `?per_page=${RUNS_PER_PAGE}` +
+        (filter.event === undefined ? "" : `&event=${encodeURIComponent(filter.event)}`) +
+        (filter.branch === undefined ? "" : `&branch=${encodeURIComponent(filter.branch)}`)
       const reply = await get(
         `/actions/workflows/${encodeURIComponent(file)}/runs${query}`,
         workflowRunsReply,
@@ -190,6 +228,8 @@ export function createReadinessGitHub(deps: ReadinessGitHubDeps): ReadinessGitHu
       return reply.workflow_runs.map((run) => ({
         at: run.run_started_at ?? run.created_at,
         conclusion: run.conclusion,
+        event: run.event,
+        branch: run.head_branch ?? null,
       }))
     },
   }

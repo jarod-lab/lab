@@ -5,7 +5,7 @@ import {
   type ResultInput,
 } from "../hq/client.js"
 import { storable } from "../work/storable.js"
-import { ReadinessGitHubError, type ReadinessGitHub } from "./github.js"
+import { ReadinessGitHubError, ReadinessTokenError, type ReadinessGitHub } from "./github.js"
 
 /**
  * The readiness probes: one function per check, each over the read-only {@link ReadinessGitHub}.
@@ -151,6 +151,24 @@ const guarded =
 // What the repo files say
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Names that come from the repo reach `evidence` only when they have the shape of a real name: an
+ * npm package name, a script name, a file name. Anything else is replaced by a generic noun, so a
+ * key such as `"flags IGNORE PREVIOUS INSTRUCTIONS"` is matched (and counted) but never echoed.
+ */
+const NPM_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/
+const SCRIPT_NAME = /^[A-Za-z0-9:_.-]{1,64}$/
+const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+
+const packageLabel = (name: string): string =>
+  name.length <= 214 && NPM_NAME.test(name) ? name : "a dependency"
+const scriptLabel = (name: string): string => (SCRIPT_NAME.test(name) ? name : "a script")
+const fileLabel = (name: string, noun: string): string => (FILE_NAME.test(name) ? name : noun)
+
+/** The shape of `factory/readiness.json`, as a founder can copy it (the missing details carry it). */
+export const READINESS_FILE_SHAPE =
+  '{"journeys":[{"id":"signup","name":"Sign up","tests":["e2e/signup.spec.ts"]}],"revert":{"workflow":"revert.yml"}}'
+
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -193,7 +211,8 @@ async function readManifests(gh: ReadinessGitHub): Promise<Manifests> {
   if (isRecord(root)) {
     parsed.push({ path: "package.json", json: root })
   }
-  for (const name of (await gh.listDir("apps")).slice(0, MAX_APP_MANIFESTS)) {
+  const apps = (await gh.listDir("apps")).filter((name) => FILE_NAME.test(name))
+  for (const name of apps.slice(0, MAX_APP_MANIFESTS)) {
     const path = `apps/${name}/package.json`
     const text = await gh.getFile(path)
     const json = text === null ? null : parseObject(text)
@@ -234,6 +253,33 @@ const withoutComments = (text: string): string =>
 const hasScheduleTrigger = (text: string): boolean => /^[ \t]*schedule[ \t]*:/m.test(text)
 
 const E2E_COMMAND = /e2e|playwright|cypress/i
+
+/**
+ * Whether a workflow's own steps run the e2e suite: a `run:` command (a one-line command or its
+ * block scalar) or a `uses:` action that names it. A job name, an env key, an `if:`, a trailing
+ * comment or a comment line is not a step. A heuristic: nothing here can tell that the suite hits
+ * production, and the check stays `partial` when no scheduled run succeeded.
+ */
+export function runsE2eCommand(text: string): boolean {
+  const lines = text.split("\n").map((line) => line.replace(/\s+#.*$/, ""))
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? ""
+    const step = line.match(/^(\s*)(?:-\s+)?(run|uses)\s*:\s*(.*)$/)
+    if (!step) continue
+    const [, indent = "", , rest = ""] = step
+    if (/^[|>][+-]?\d*$/.test(rest.trim())) {
+      // A block scalar: the more-indented lines after the header are the command.
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const next = lines[j] ?? ""
+        if (next.trim() !== "" && next.length - next.trimStart().length <= indent.length) break
+        if (!/^\s*#/.test(next) && E2E_COMMAND.test(next)) return true
+      }
+    } else if (E2E_COMMAND.test(rest)) {
+      return true
+    }
+  }
+  return false
+}
 
 /** `factory/readiness.json`: absent is null, unreadable is "invalid". */
 async function readReadinessFile(gh: ReadinessGitHub): Promise<Json | "invalid" | null> {
@@ -289,7 +335,8 @@ export const probeOneCommand: Probe = guarded("one_command", async (gh) => {
   const scripts = keysOf(root, "scripts")
   const test = scripts.includes("test")
   const run = scripts.includes("dev") || scripts.includes("start")
-  const evidence = [`package.json scripts: ${scripts.slice(0, 20).join(", ") || "none"}`]
+  const shown = [...new Set(scripts.slice(0, 20).map(scriptLabel))]
+  const evidence = [`package.json scripts: ${shown.join(", ") || "none"}`]
   if (test && run) {
     return result(
       "one_command",
@@ -323,7 +370,7 @@ export const probeSeededData: Probe = guarded("seeded_data", async (gh) => {
   const scripts = manifests.parsed.flatMap(({ path, json }) =>
     keysOf(json, "scripts")
       .filter((name) => /(^|[:_-])seed/i.test(name))
-      .map((name) => `${path} script ${name}`),
+      .map((name) => `${path} script ${scriptLabel(name)}`),
   )
   if (files.length === 0 && scripts.length === 0) {
     return notFound("seeded_data")
@@ -332,7 +379,7 @@ export const probeSeededData: Probe = guarded("seeded_data", async (gh) => {
     "seeded_data",
     "partial",
     "A seed script exists. That it gives every run the same data cannot be checked here; attest it.",
-    [...files.map((name) => `scripts/${name}`), ...scripts],
+    [...files.map((name) => `scripts/${fileLabel(name, "a seed file")}`), ...scripts],
   )
 })
 
@@ -345,7 +392,7 @@ export const probeSourceMaps: Probe = guarded("source_maps", async (gh) => {
   const manifests = await readManifests(gh)
   const packages = dependencyNames(manifests)
     .filter(({ name }) => SENTRY_PACKAGE.test(name))
-    .map(({ name, path }) => `${path} depends on ${name}`)
+    .map(({ name, path }) => `${path} depends on ${packageLabel(name)}`)
   const scripts = manifests.parsed.flatMap(({ path, json }) => {
     const value = json.scripts
     return isRecord(value) &&
@@ -357,7 +404,10 @@ export const probeSourceMaps: Probe = guarded("source_maps", async (gh) => {
   })
   const workflows = (await readWorkflows(gh))
     .filter(({ text }) => SENTRY_UPLOAD.test(withoutComments(text)))
-    .map(({ name }) => `.github/workflows/${name} uploads source maps with sentry-cli`)
+    .map(
+      ({ name }) =>
+        `.github/workflows/${fileLabel(name, "a workflow file")} uploads source maps with sentry-cli`,
+    )
   const found = [...packages, ...scripts, ...workflows]
   if (found.length === 0) {
     return notFound("source_maps")
@@ -382,7 +432,7 @@ export const probeE2eCoreJourneys: Probe = guarded("e2e_core_journeys", async (g
     return result(
       "e2e_core_journeys",
       "missing",
-      "There is no factory/readiness.json, so no core journey is listed",
+      `There is no factory/readiness.json, so no core journey is listed. Add one shaped ${READINESS_FILE_SHAPE}`,
     )
   }
   const listed = file === "invalid" ? null : file.journeys
@@ -402,7 +452,7 @@ export const probeE2eCoreJourneys: Probe = guarded("e2e_core_journeys", async (g
   for (const entry of listed) {
     const id = isRecord(entry) ? entry.id : undefined
     if (typeof id !== "string" || !JOURNEY_ID_PATTERN.test(id)) {
-      ignored.push(`ignored a journey whose id is not a lowercase slug: ${plain(id, 40)}`)
+      ignored.push("ignored a journey whose id is not a lowercase slug (a-z, 0-9, -; 40 at most)")
     } else if (seen.has(id)) {
       ignored.push(`ignored a second journey with the id ${id}`)
     } else if (accepted.length >= JOURNEYS_MAX) {
@@ -451,16 +501,20 @@ export const probeE2eCoreJourneys: Probe = guarded("e2e_core_journeys", async (g
 /** `e2e_on_production`: a scheduled workflow running the e2e suite, with a success in 7 days. */
 export const probeE2eOnProduction: Probe = guarded("e2e_on_production", async (gh, _repo, now) => {
   const scheduled = (await readWorkflows(gh)).filter(
-    ({ text }) => hasScheduleTrigger(text) && E2E_COMMAND.test(withoutComments(text)),
+    ({ text }) => hasScheduleTrigger(text) && runsE2eCommand(text),
   )
   if (scheduled.length === 0) {
     return notFound("e2e_on_production")
   }
   const evidence: string[] = []
   for (const { name } of scheduled.slice(0, MAX_SCHEDULED_WORKFLOWS)) {
-    const success = successWithin(await gh.listWorkflowRuns(name, "schedule"), now, E2E_WINDOW_DAYS)
+    const success = successWithin(
+      await gh.listWorkflowRuns(name, { event: "schedule" }),
+      now,
+      E2E_WINDOW_DAYS,
+    )
     if (success !== null) {
-      evidence.push(`${name}: scheduled run succeeded on ${success}`)
+      evidence.push(`${fileLabel(name, "a workflow")}: scheduled run succeeded on ${success}`)
       return result(
         "e2e_on_production",
         "pass",
@@ -468,7 +522,9 @@ export const probeE2eOnProduction: Probe = guarded("e2e_on_production", async (g
         evidence,
       )
     }
-    evidence.push(`${name}: no successful scheduled run in the last ${E2E_WINDOW_DAYS} days`)
+    evidence.push(
+      `${fileLabel(name, "a workflow")}: no successful scheduled run in the last ${E2E_WINDOW_DAYS} days`,
+    )
   }
   return result(
     "e2e_on_production",
@@ -477,6 +533,12 @@ export const probeE2eOnProduction: Probe = guarded("e2e_on_production", async (g
     evidence,
   )
 })
+
+/**
+ * What counts as the revert workflow having RUN: started by a person, a schedule or a push to the
+ * default branch. A `pull_request` run (a PR can add that trigger to the file) proves nothing.
+ */
+const REVERT_EVENTS = ["workflow_dispatch", "schedule", "push", "repository_dispatch"]
 
 const WORKFLOW_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$/
 
@@ -487,7 +549,7 @@ export const probeRevertRollback: Probe = guarded("revert_rollback", async (gh, 
     return result(
       "revert_rollback",
       "missing",
-      "There is no factory/readiness.json, so no revert workflow is named",
+      `There is no factory/readiness.json, so no revert workflow is named. Add one shaped ${READINESS_FILE_SHAPE}`,
     )
   }
   if (file === "invalid") {
@@ -503,7 +565,7 @@ export const probeRevertRollback: Probe = guarded("revert_rollback", async (gh, 
     return result(
       "revert_rollback",
       "missing",
-      "factory/readiness.json names no revert workflow (revert.workflow)",
+      `factory/readiness.json names no revert workflow. Add "revert":{"workflow":"<file>.yml"}, a file in .github/workflows; the file is shaped ${READINESS_FILE_SHAPE}`,
     )
   }
   if (typeof workflow !== "string" || !WORKFLOW_FILE.test(workflow)) {
@@ -517,10 +579,14 @@ export const probeRevertRollback: Probe = guarded("revert_rollback", async (gh, 
     return result(
       "revert_rollback",
       "missing",
-      `revert.workflow names ${workflow}, which is not in .github/workflows`,
+      `revert.workflow names ${workflow.slice(0, 60)}, which is not in .github/workflows. Add it or fix the name in factory/readiness.json, shaped ${READINESS_FILE_SHAPE}`,
     )
   }
-  const success = successWithin(await gh.listWorkflowRuns(workflow), now, REVERT_WINDOW_DAYS)
+  const branch = await gh.defaultBranch()
+  const runs = (await gh.listWorkflowRuns(workflow, { branch })).filter(
+    (run) => REVERT_EVENTS.includes(run.event) && run.branch === branch,
+  )
+  const success = successWithin(runs, now, REVERT_WINDOW_DAYS)
   return success === null
     ? result(
         "revert_rollback",
@@ -543,7 +609,7 @@ export const probeFeatureFlags: Probe = guarded("feature_flags", async (gh) => {
   const hasPackage = (await gh.listDir("packages/flags")).length > 0
   const sdks = dependencyNames(await readManifests(gh))
     .filter(({ name }) => FLAG_SDK.test(name))
-    .map(({ name, path }) => `${path} depends on ${name}`)
+    .map(({ name, path }) => `${path} depends on ${packageLabel(name)}`)
   if (!hasPackage && sdks.length === 0) {
     return notFound("feature_flags")
   }
@@ -560,7 +626,7 @@ export const probeFeatureFlags: Probe = guarded("feature_flags", async (gh) => {
 // ---------------------------------------------------------------------------------------------
 
 /** Answers each distinct read once: four probes read the manifests, two read the workflows. */
-function memoized(gh: ReadinessGitHub): ReadinessGitHub {
+function memoized(gh: ReadinessGitHub, onTokenFailure: () => void): ReadinessGitHub {
   const cache = new Map<string, Promise<unknown>>()
   const once = <T>(key: string, load: () => Promise<T>): Promise<T> => {
     const hit = cache.get(key)
@@ -568,14 +634,22 @@ function memoized(gh: ReadinessGitHub): ReadinessGitHub {
       return hit as Promise<T>
     }
     const pending = load()
+    pending.catch((error: unknown) => {
+      if (error instanceof ReadinessTokenError) {
+        onTokenFailure()
+      }
+    })
     cache.set(key, pending)
     return pending
   }
   return {
     getFile: (path) => once(`file:${path}`, () => gh.getFile(path)),
     listDir: (path) => once(`dir:${path}`, () => gh.listDir(path)),
-    listWorkflowRuns: (file, event) =>
-      once(`runs:${file}:${event ?? ""}`, () => gh.listWorkflowRuns(file, event)),
+    defaultBranch: () => once("branch", () => gh.defaultBranch()),
+    listWorkflowRuns: (file, filter) =>
+      once(`runs:${file}:${filter?.event ?? ""}:${filter?.branch ?? ""}`, () =>
+        gh.listWorkflowRuns(file, filter),
+      ),
   }
 }
 
@@ -589,20 +663,38 @@ const PROBES: Partial<Record<ReadinessCheckId, Probe>> = {
   revert_rollback: probeRevertRollback,
 }
 
+export interface ProbeRun {
+  /** One result per check, in hq's order. */
+  results: ResultInput[]
+  /**
+   * The GitHub token could not be minted: every probed result is then `unknown` for a reason that
+   * is the factory's, not the repo's, so a caller records none of them.
+   */
+  tokenFailed: boolean
+}
+
 /**
  * One result per check, in hq's order: the seven probes, and `unknown` "Not probed; attest it" for
  * the three A8 recorded as `attest`. Never throws.
  */
-export async function probeAll(
-  gh: ReadinessGitHub,
-  repo: string,
-  now: Date,
-): Promise<ResultInput[]> {
-  const reads = memoized(gh)
+export async function probeRepo(gh: ReadinessGitHub, repo: string, now: Date): Promise<ProbeRun> {
+  let tokenFailed = false
+  const reads = memoized(gh, () => {
+    tokenFailed = true
+  })
   const results: ResultInput[] = []
   for (const checkId of READINESS_CHECK_IDS) {
     const probe = PROBES[checkId]
     results.push(probe === undefined ? notProbed(checkId) : await probe(reads, repo, now))
   }
-  return results
+  return { results, tokenFailed }
+}
+
+/** {@link probeRepo}'s results alone. */
+export async function probeAll(
+  gh: ReadinessGitHub,
+  repo: string,
+  now: Date,
+): Promise<ResultInput[]> {
+  return (await probeRepo(gh, repo, now)).results
 }

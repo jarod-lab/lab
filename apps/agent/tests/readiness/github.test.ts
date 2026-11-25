@@ -12,6 +12,8 @@ import {
   contentsFileReply,
   createReadinessGitHub,
   ReadinessGitHubError,
+  ReadinessTokenError,
+  repoReply,
   workflowRunsReply,
 } from "#lib/readiness/github.js"
 import { ago, ghOver, REAL, recordingMint, restFake, TOKEN, urlOf } from "./support.js"
@@ -41,6 +43,7 @@ describe("real recorded replies", () => {
       expect.arrayContaining(["ci.yml"]),
     )
     expect(workflowRunsReply.parse(REAL.workflowRuns).workflow_runs.length).toBeGreaterThan(0)
+    expect(repoReply.parse(REAL.repo).default_branch).toBe("main")
     expect(workflowRunsReply.parse(REAL.scheduleRuns)).toEqual({
       total_count: 0,
       workflow_runs: [],
@@ -92,6 +95,7 @@ describe("real recorded replies", () => {
     expect(keys(runs)).toEqual(keys(REAL.workflowRuns))
     expect(keys(runs.workflow_runs[0])).toEqual(keys(REAL.workflowRuns.workflow_runs[0]))
     expect(keys(await get("contents/x"))).toEqual(keys(REAL.notFound))
+    expect(keys(await get(""))).toEqual(keys(REAL.repo))
   })
 })
 
@@ -100,7 +104,9 @@ describe("the client reads, and only reads", () => {
     const seen: { url: string; init: RequestInit | undefined }[] = []
     const fetchSpy = (async (input: RequestInfo | URL, init?: RequestInit) => {
       seen.push({ url: urlOf(input), init })
-      return urlOf(input).includes("/runs") ? json(REAL.workflowRuns) : json(REAL.contentsFile)
+      const url = urlOf(input)
+      if (url.endsWith("/repos/acme/widgets")) return json(REAL.repo)
+      return url.includes("/runs") ? json(REAL.workflowRuns) : json(REAL.contentsFile)
     }) as typeof fetch
     const gh = createReadinessGitHub({
       fetch: fetchSpy,
@@ -109,10 +115,12 @@ describe("the client reads, and only reads", () => {
     })
     await gh.getFile("package.json")
     await gh.listDir("apps")
-    await gh.listWorkflowRuns("e2e.yml", "schedule")
-    expect(seen).toHaveLength(3)
+    await gh.listWorkflowRuns("e2e.yml", { event: "schedule" })
+    await gh.listWorkflowRuns("e2e.yml", { branch: "main" })
+    await gh.defaultBranch()
+    expect(seen).toHaveLength(5)
     for (const { url, init } of seen) {
-      expect(url.startsWith("https://api.github.com/repos/acme/widgets/")).toBe(true)
+      expect(url.startsWith("https://api.github.com/repos/acme/widgets")).toBe(true)
       expect(url).not.toContain(TOKEN)
       expect(init?.method).toBe("GET")
       expect(init?.body).toBeUndefined()
@@ -123,6 +131,10 @@ describe("the client reads, and only reads", () => {
     expect(seen[2]?.url).toBe(
       "https://api.github.com/repos/acme/widgets/actions/workflows/e2e.yml/runs?per_page=10&event=schedule",
     )
+    expect(seen[3]?.url).toBe(
+      "https://api.github.com/repos/acme/widgets/actions/workflows/e2e.yml/runs?per_page=10&branch=main",
+    )
+    expect(seen[4]?.url).toBe("https://api.github.com/repos/acme/widgets")
   })
 
   test("paths are percent-encoded per segment, so a name cannot add a segment or a query", async () => {
@@ -171,21 +183,27 @@ describe("answers", () => {
     expect(await gh.getFile("empty.txt")).toBe("")
   })
 
-  test("runs are the run's start (or creation) time and its conclusion, newest first as GitHub sent them", async () => {
+  test("runs are the run's start time, conclusion, event and branch, newest first as GitHub sent them", async () => {
     const { gh } = ghOver({
       files: {},
       runs: {
         "ci.yml": [
           { at: ago(1), conclusion: "success", event: "schedule" },
           { at: ago(2), conclusion: null, event: "schedule" },
+          { at: ago(3), conclusion: "success", event: "pull_request", branch: "feature" },
         ],
       },
     })
-    expect(await gh.listWorkflowRuns("ci.yml", "schedule")).toEqual([
-      { at: ago(1), conclusion: "success" },
-      { at: ago(2), conclusion: null },
+    expect(await gh.listWorkflowRuns("ci.yml", { event: "schedule" })).toEqual([
+      { at: ago(1), conclusion: "success", event: "schedule", branch: "main" },
+      { at: ago(2), conclusion: null, event: "schedule", branch: "main" },
     ])
-    expect(await gh.listWorkflowRuns("ci.yml", "push")).toEqual([])
+    expect(await gh.listWorkflowRuns("ci.yml", { event: "push" })).toEqual([])
+    expect(await gh.listWorkflowRuns("ci.yml", { branch: "feature" })).toEqual([
+      { at: ago(3), conclusion: "success", event: "pull_request", branch: "feature" },
+    ])
+    expect(await gh.listWorkflowRuns("ci.yml")).toHaveLength(3)
+    expect(await gh.defaultBranch()).toBe("main")
   })
 
   test("a 403, a 500, a 404 on runs and a network failure throw ReadinessGitHubError with the status, 0 for the network", async () => {
@@ -242,17 +260,17 @@ describe("answers", () => {
 })
 
 describe("the token", () => {
-  const PERMS = ["contents:read", "pull_requests:read", "actions:read", "deployments:read"]
+  const PERMS = ["contents:read", "actions:read"]
 
-  test("the scope table's repo-probe row: contents and pull requests required, actions and deployments optional, all read, no statuses", () => {
+  test("the scope table's repo-probe row: contents required, actions optional, all read, nothing else (no deployments, pull requests or statuses)", () => {
     expect(TOKEN_SCOPES["repo-probe"]).toEqual({
-      required: ["contents:read", "pull_requests:read"],
-      optional: ["actions:read", "deployments:read"],
+      required: ["contents:read"],
+      optional: ["actions:read"],
     })
     expect(permissionsFor("repo-probe")).toBe(TOKEN_SCOPES["repo-probe"])
     const all = [...TOKEN_SCOPES["repo-probe"].required, ...TOKEN_SCOPES["repo-probe"].optional]
     expect(all.every((entry) => entry.endsWith(":read"))).toBe(true)
-    expect(all.some((entry) => entry.startsWith("statuses"))).toBe(false)
+    expect(all).toEqual(["contents:read", "actions:read"])
     vi.stubEnv("FACTORY_ALLOW_WORKFLOW_CHANGES", "1")
     expect(permissionsFor("repo-probe")).toBe(TOKEN_SCOPES["repo-probe"])
   })
@@ -290,14 +308,13 @@ describe("the token", () => {
     expect(fake.calls).toEqual([])
   })
 
-  test("through the real mint the permissions asked for are a subset of the four read permissions, never null, whatever FACTORY_TOKEN_FALLBACK says", async () => {
+  test("through the real mint the first rung holds when the App grants contents and actions, never null, whatever FACTORY_TOKEN_FALLBACK says", async () => {
     for (const fallback of ["", "repository", "installation"]) {
       resetTokenScopeMemo()
       vi.stubEnv("FACTORY_TOKEN_FALLBACK", fallback)
       const requests: (readonly string[] | null)[] = []
       const mint: TokenMinter = async (permissions) => {
         requests.push(permissions)
-        if (permissions !== null && permissions.length > 2) throw new Error("422: not granted")
         return TOKEN
       }
       const gh = createReadinessGitHub({
@@ -312,9 +329,57 @@ describe("the token", () => {
         },
       })
       expect(await gh.getFile("a.json")).toBe("{}")
-      expect(requests).toEqual([PERMS, ["contents:read", "pull_requests:read"]])
+      expect(requests).toEqual([PERMS])
       expect(requests).not.toContain(null)
     }
+  })
+
+  test("an installation without actions:read gets the contents-only rung, and then the runs read is a 403 result, not a wider token", async () => {
+    for (const fallback of ["", "repository", "installation"]) {
+      resetTokenScopeMemo()
+      vi.stubEnv("FACTORY_TOKEN_FALLBACK", fallback)
+      const requests: (readonly string[] | null)[] = []
+      const gh = createReadinessGitHub({
+        fetch: restFake({ files: { "a.json": "{}" }, failPaths: { "/actions/": 403 } }).fetch,
+        mint: mintScopedToken,
+        repo: "acme/widgets",
+        mintDependencies: {
+          mint: async (permissions) => {
+            requests.push(permissions)
+            if (permissions?.includes("actions:read")) throw new Error("422: not granted")
+            return TOKEN
+          },
+          installationToken: async () => {
+            throw new Error("the connector's full token must never be asked for")
+          },
+        },
+      })
+      expect(await gh.getFile("a.json")).toBe("{}")
+      await expect(gh.listWorkflowRuns("a.yml")).rejects.toMatchObject({ status: 403 })
+      expect(requests).toEqual([PERMS, ["contents:read"]])
+    }
+  })
+
+  test("a failed mint is logged with the error's class and message, capped, and never the token", async () => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined)
+    const mint: typeof mintScopedToken = async () => {
+      throw new TypeError(
+        `GitHub refused the installation token request (HTTP 422): ${"x".repeat(900)}`,
+      )
+    }
+    const gh = createReadinessGitHub({
+      fetch: restFake({ files: {} }).fetch,
+      mint,
+      repo: "acme/widgets",
+    })
+    await expect(gh.getFile("a")).rejects.toBeInstanceOf(ReadinessTokenError)
+    expect(warn).toHaveBeenCalledTimes(1)
+    const [message, detail] = warn.mock.calls[0] ?? []
+    expect(message).toBe("readiness: the probe token could not be minted")
+    expect(detail).toMatchObject({ error: "TypeError" })
+    expect((detail as { message: string }).message.length).toBe(300)
+    expect((detail as { message: string }).message).toContain("HTTP 422")
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(TOKEN)
   })
 
   test("with no narrow token at all the read fails closed: no wider token is taken", async () => {

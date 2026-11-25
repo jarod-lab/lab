@@ -131,7 +131,7 @@ function onlyAddsViolations(text: string): string[] {
 }
 
 describe("the policy migrations (files)", () => {
-  it("the journal holds <A>_autonomy_and_readiness then <B>_policy_append_only consecutively, in that order, and every earlier entry is unchanged", () => {
+  it("the journal holds <M1>_autonomy_and_readiness then <M2>_policy_append_only consecutively, in that order, and every earlier entry is unchanged", () => {
     const { entries, a, b } = policyEntries()
     expect(a, "the 0008 entry exists").toBeGreaterThanOrEqual(0)
     expect(b, "the 0009 entry follows it directly").toBe(a + 1)
@@ -157,7 +157,7 @@ describe("the policy migrations (files)", () => {
     }
   })
 
-  it("the migrations only add: no DROP, no ALTER of an existing table, no DELETE", () => {
+  it("the migrations only add: <M1> and <M2> contain no DROP, no ALTER of an existing table, no DELETE", () => {
     const { entries, a, b } = policyEntries()
     const first = read(entries[a]?.tag ?? "")
     const second = read(entries[b]?.tag ?? "")
@@ -469,35 +469,37 @@ describe("the policy tables (in-process Postgres)", () => {
     // is still ALWAYS, so a plain insert cannot choose a value.
   })
 
-  for (const t of TABLES.filter((x) => x.appendOnly)) {
-    it(`${t.name} refuses UPDATE and DELETE and allows INSERT`, async () => {
-      const n = t.name === "autonomy_policies" ? "41" : `${t.name}-1`
-      await insert[t.name](n)
-      await insert[t.name](t.name === "autonomy_policies" ? "42" : `${t.name}-2`)
-      const column = {
-        autonomy_policies: "note",
-        policy_audit: "message",
-        readiness_results: "detail",
-        readiness_attestations: "note",
-        readiness_setups: "created_by",
-      }[t.name as string] as string
-      const expected = `hq.${t.name} is append-only: ${t.noun} is never updated or deleted`
-      const before = await rows(sql`SELECT * FROM ${sql.raw(`hq.${t.name}`)} ORDER BY 1`)
-      const update = await refusal(
-        sql`UPDATE ${sql.raw(`hq.${t.name}`)} SET ${sql.raw(column)} = 'changed'`,
-      )
-      expect(update.code).toBe("23001") // restrict_violation
-      expect(update.message).toContain(expected)
-      const del = await refusal(sql`DELETE FROM ${sql.raw(`hq.${t.name}`)}`)
-      expect(del.code).toBe("23001")
-      expect(del.message).toContain(expected)
-      // Both refused: the rows are as they were, and the table still takes inserts.
-      expect(await rows(sql`SELECT * FROM ${sql.raw(`hq.${t.name}`)} ORDER BY 1`)).toEqual(before)
-      expect(before.length).toBeGreaterThanOrEqual(2)
-    })
-  }
+  describe("autonomy_policies, policy_audit, readiness_results, readiness_attestations and readiness_setups refuse UPDATE and DELETE and allow INSERT", () => {
+    for (const t of TABLES.filter((x) => x.appendOnly)) {
+      it(`${t.name} refuses UPDATE and DELETE and allows INSERT`, async () => {
+        const n = t.name === "autonomy_policies" ? "41" : `${t.name}-1`
+        await insert[t.name](n)
+        await insert[t.name](t.name === "autonomy_policies" ? "42" : `${t.name}-2`)
+        const column = {
+          autonomy_policies: "note",
+          policy_audit: "message",
+          readiness_results: "detail",
+          readiness_attestations: "note",
+          readiness_setups: "created_by",
+        }[t.name as string] as string
+        const expected = `hq.${t.name} is append-only: ${t.noun} is never updated or deleted`
+        const before = await rows(sql`SELECT * FROM ${sql.raw(`hq.${t.name}`)} ORDER BY 1`)
+        const update = await refusal(
+          sql`UPDATE ${sql.raw(`hq.${t.name}`)} SET ${sql.raw(column)} = 'changed'`,
+        )
+        expect(update.code).toBe("23001") // restrict_violation
+        expect(update.message).toContain(expected)
+        const del = await refusal(sql`DELETE FROM ${sql.raw(`hq.${t.name}`)}`)
+        expect(del.code).toBe("23001")
+        expect(del.message).toContain(expected)
+        // Both refused: the rows are as they were, and the table still takes inserts.
+        expect(await rows(sql`SELECT * FROM ${sql.raw(`hq.${t.name}`)} ORDER BY 1`)).toEqual(before)
+        expect(before.length).toBeGreaterThanOrEqual(2)
+      })
+    }
+  })
 
-  it("readiness_probe_requests allows setting fulfilled_at, and nothing else changes there", async () => {
+  it("readiness_probe_requests allows setting fulfilled_at and nothing else is append-only there", async () => {
     await insert.readiness_probe_requests("p1")
     await run(sql`UPDATE hq.readiness_probe_requests SET fulfilled_at = ${at} WHERE id = 'p1'`)
     expect(

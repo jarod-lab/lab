@@ -10,7 +10,7 @@ import { sessionSpendStore } from "../lib/spend/state.js"
  */
 export default defineMemory({
   description:
-    "The org's brain in hq: facts, voice, decisions, playbooks and customers. Read-only for you; " +
+    "The org's brain in hq: facts, voice, decisions, playbooks, customers and specs. Read-only for you; " +
     "to change it, propose an entry and a founder decides.",
   provider: hqMemory({
     hq: hqFromEnv,

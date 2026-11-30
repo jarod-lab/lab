@@ -40,7 +40,7 @@ export const sessionReplySchema = z
 
 export const statusSchema = z.object({ ok: z.literal(true), version: z.string() })
 
-export const ENTRY_KINDS = ["fact", "voice", "decision", "playbook", "customer"] as const
+export const ENTRY_KINDS = ["fact", "voice", "decision", "playbook", "customer", "spec"] as const
 export type EntryKind = (typeof ENTRY_KINDS)[number]
 export const PROPOSAL_STATUSES = ["pending", "approved", "rejected"] as const
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number]

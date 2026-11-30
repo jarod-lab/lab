@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import { parseSpecBody } from "../../../src/intent/spec-body"
 import { digestPipelineStrict } from "../../../src/operations/work-schemas"
 import { ENTRY_KINDS } from "../api/schemas"
 import type {
@@ -430,6 +431,18 @@ export function createFakeHq(initial: Partial<FakeHqState> = {}): FakeHq {
       )
     }
     const approve = body.decision === "approve"
+    // As hq's decide_proposal: a spec is approved only when its body parses strictly.
+    if (approve && proposal.kind === "spec") {
+      const parsed = parseSpecBody(proposal.body)
+      if (!parsed.ok) {
+        return appError(
+          400,
+          "BAD_REQUEST",
+          parsed.reason,
+          "A spec body is the fields of a spec and the text they render to, nothing else.",
+        )
+      }
+    }
     // The count get_factory_status reports follows the pending proposals.
     state.factoryStatus = {
       ...state.factoryStatus,

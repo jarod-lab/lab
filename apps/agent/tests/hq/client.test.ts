@@ -1,3 +1,5 @@
+import { createProposal } from "@lab/hq/src/data/proposals"
+import { specBody } from "@lab/hq/src/data/spec-guard.test.helpers"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
 import { createHqClient, HqError } from "#lib/hq/client.js"
 import { createHqFixture, type HqFixture } from "./hq-fixture.js"
@@ -191,6 +193,30 @@ describe("runs and spend", () => {
     expect(summary.totalUsd).toBeCloseTo(0.5, 4)
     expect(summary.bySource).toEqual([{ source: "eve", amountUsd: 0.5 }])
     expect((await hq.client.getSpendSummary({ day: "2000-01-01" })).totalUsd).toBe(0)
+  })
+
+  test("the client parses a spec proposal row and a spec search hit", async () => {
+    // propose_entry refuses a spec, so it is made the way the request-bound path will make one.
+    const made = await createProposal(hq.db, {
+      kind: "spec",
+      slug: "client-spec",
+      title: "Client spec",
+      body: specBody(),
+      reason: "refined",
+      proposer: { type: "agent", id: "key_1" },
+      now: hq.now(),
+    })
+    const pending = await hq.client.listProposals({ status: "pending" })
+    expect(pending.proposals.find((p) => p.id === made.id)).toMatchObject({
+      kind: "spec",
+      slug: "client-spec",
+    })
+    const decided = await hq.asFounder("POST", `/v1/proposals/${made.id}/decision`, {
+      decision: "approve",
+    })
+    expect(decided.status).toBe(200)
+    const hits = await hq.client.searchEntries({ query: "checklist", kinds: ["spec"] })
+    expect(hits.find((h) => h.slug === "client-spec")).toMatchObject({ kind: "spec" })
   })
 
   test("an unreachable hq is an UNREACHABLE error, not a hang", async () => {

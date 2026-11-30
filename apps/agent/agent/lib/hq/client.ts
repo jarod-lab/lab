@@ -55,7 +55,10 @@ const recordReadinessReply = z.object({ recorded: z.number().int() })
 /** One repo's readiness as `get_readiness` answers it, cut to what the probe schedule reads. */
 export type ReadinessRepoRow = z.infer<typeof readinessRepoReply>
 
-export type EntryKind = "fact" | "voice" | "decision" | "playbook" | "customer"
+/** The kinds hq holds: reads (search, get, list) can return any of them. */
+export type EntryKind = ProposableKind | "spec"
+/** The kinds the agent may propose with `propose_entry`: a spec is refined, never freely proposed. */
+export type ProposableKind = "fact" | "voice" | "decision" | "playbook" | "customer"
 export type RunOutcome = "succeeded" | "failed" | "stopped"
 export type Runner = "eve" | "sandbox" | "box"
 export type SpendSource = "eve" | "build" | "box"
@@ -459,7 +462,7 @@ export interface RunSummary {
 }
 
 export interface ProposeEntryInput {
-  kind: EntryKind
+  kind: ProposableKind
   slug: string
   title: string
   body: { text: string }

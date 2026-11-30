@@ -63,7 +63,7 @@ import { GOAL_STATES, METRIC_SOURCES, REFINEMENT_STATUSES } from "../intent/cons
 export const hq = pgSchema("hq")
 
 /** The kinds of entry the brain holds. A slug is unique within its kind. */
-export const ENTRY_KINDS = ["fact", "voice", "decision", "playbook", "customer"] as const
+export const ENTRY_KINDS = ["fact", "voice", "decision", "playbook", "customer", "spec"] as const
 export type EntryKind = (typeof ENTRY_KINDS)[number]
 
 /** Who wrote a version or made a proposal: a signed-in person, or an agent (a key, an AI client). */

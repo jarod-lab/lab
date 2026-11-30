@@ -72,6 +72,8 @@ import {
 import { createHqHarness } from "./app.test.helpers"
 import { insertPolicyVersion } from "./data/policy"
 import { resetWork, seedItem } from "./data/work.test.helpers"
+import { createProposal } from "./data/proposals"
+import { maximalSpecFields, specBody } from "./data/spec-guard.test.helpers"
 import { proposals, runs, spend } from "./db/schema"
 import { DEFAULT_POLICY } from "./policy/defaults"
 import { createLazyHq } from "./lazy-hq"
@@ -547,6 +549,81 @@ describe("the fake of hq is as strict as hq", () => {
     steps.forEach((step, i) => {
       if (step.kind) expect(real.kinds[i]).toBe(step.kind)
     })
+  })
+
+  it("web-contract: a spec proposal parses with the real app and with createFakeHq", async () => {
+    const body = specBody(maximalSpecFields)
+    // The agent's path (propose_entry) refuses a spec: the proposal is made the way Task 6 will.
+    const made = await createProposal(hq.db, {
+      kind: "spec",
+      slug: "contract-spec",
+      title: "A spec",
+      body,
+      reason: "refined",
+      proposer: { type: "agent", id: "key_1" },
+      now: new Date("2026-11-17T12:00:00Z"),
+    })
+    const cookie = await freshCookie("founder@example.com")
+    const real = await harnessFetch(hq.app, cookie)(`${BASE}/v1/proposals?status=pending`)
+    expect(real.status).toBe(200)
+    const realPage = proposalsPageSchema.parse(await real.json())
+    expect(realPage.proposals.find((p) => p.id === made.id)).toMatchObject({
+      kind: "spec",
+      body: { text: body.text },
+    })
+
+    fakeViolations.length = 0
+    const fake = createFakeHq({
+      caller: "founder",
+      proposals: [proposalFixture({ id: "spec-1", kind: "spec", slug: "contract-spec", body })],
+    })
+    const faked = await fake.fetch(`${BASE}/v1/proposals?status=pending`)
+    expect(faked.status).toBe(200)
+    const fakedPage = proposalsPageSchema.parse(await faked.json())
+    expect(fakedPage.proposals[0]).toMatchObject({ kind: "spec" })
+    expect(fakeViolations).toEqual([])
+  })
+
+  it("approving a malformed spec proposal is 400 BAD_REQUEST in both, and the proposal stays pending", async () => {
+    const id = crypto.randomUUID()
+    const bad = { ...specBody(), text: "Edited by hand." }
+    await hq.db.insert(proposals).values({
+      id,
+      entryId: null,
+      kind: "spec",
+      slug: `bad-${id.slice(0, 8)}`,
+      baseVersion: null,
+      title: "Bad spec",
+      body: bad,
+      reason: "seeded",
+      status: "pending",
+      proposedByType: "agent",
+      proposedById: "key_1",
+      runId: null,
+      createdAt: new Date("2026-11-17T12:00:00Z"),
+    })
+    const steps = [decide("approve", { status: 400, code: "BAD_REQUEST", schema: undefined })]
+    const cookie = await freshCookie("founder@example.com")
+    const real = await runSteps(steps, harnessFetch(hq.app, cookie), id)
+    fakeViolations.length = 0
+    const fake = createFakeHq({
+      caller: "founder",
+      proposals: [proposalFixture({ id: "spec-bad", kind: "spec", body: bad })],
+    })
+    const faked = await runSteps(steps, fake.fetch, "spec-bad")
+    expect({ statuses: faked.statuses, codes: faked.codes }).toEqual({
+      statuses: real.statuses,
+      codes: real.codes,
+    })
+    expect(real.statuses).toEqual([400])
+    expect(real.codes).toEqual(["BAD_REQUEST"])
+    expect(real.parsed.every(Boolean)).toBe(true)
+    expect(faked.parsed.every(Boolean)).toBe(true)
+    expect(faked.keys).toEqual(real.keys)
+    expect(faked.kinds).toEqual(real.kinds)
+    const pending = await hq.db.select().from(proposals).where(sql`id = ${id}`)
+    expect(pending[0]?.status).toBe("pending")
+    expect(fake.state.proposals[0]?.status).toBe("pending")
   })
 
   it("a refused boot is 503 with a string error on every path, in the real lazy hq and the fake", async () => {

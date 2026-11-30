@@ -10,6 +10,7 @@ import { DEFAULT_POLICY } from "../../../src/policy/defaults"
 import { createFakeHq, type FakeHq } from "../test/fake-hq"
 import { autonomyPolicyFixture } from "../test/fixtures"
 import { renderApp } from "../test/render"
+import { VALIDATE_DELAY_MS } from "./runner"
 
 type App = Awaited<ReturnType<typeof renderApp>>
 
@@ -76,6 +77,15 @@ const baseVersionOf = (sent: FakeHq["sent"][number] | undefined): number => {
   if (!sent) throw new Error("no request was sent")
   return (sent.body as { baseVersion: number }).baseVersion
 }
+
+/** Let every promise already settled run its continuations (no timer: a flush of the microtask queue). */
+const flush = () =>
+  act(async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
+/** Wait past the quiet moment before hq is asked about an edit: tied to the constant, not to a guess. */
+const pastQuietMoment = () =>
+  act(() => new Promise<void>((resolve) => setTimeout(resolve, VALIDATE_DELAY_MS + 100)))
 
 const cachedPolicy = (app: App) =>
   app.queryClient.getQueryData<AutonomyPolicyView>(hqKeys.autonomyPolicy())
@@ -324,6 +334,9 @@ describe("the policy editor: levels, Save, Discard", () => {
     })
     await app.findByText("Saved as version 1.")
     expect(saves(hq)).toHaveLength(1)
+    // the second click of the tick was dropped, not answered with "Another change is in flight"
+    expect(app.queryByRole("alert")).toBeNull()
+    expect(app.container.textContent).not.toMatch(/Another change is in flight/)
   })
 
   it("nothing is written on load, focus, visibility, online or Retry", async () => {
@@ -345,7 +358,7 @@ describe("the policy editor: levels, Save, Discard", () => {
       document.dispatchEvent(new Event("visibilitychange"))
       window.dispatchEvent(new Event("online"))
     })
-    await new Promise((r) => setTimeout(r, 50))
+    await flush()
     expect(posts(hq)).toHaveLength(0)
   })
 })
@@ -381,6 +394,24 @@ describe("live validation: a read on edits only", () => {
     )
     expect(app.getByText(/1 problem to fix before saving/)).toBeTruthy()
     expect(saves(hq)).toHaveLength(0)
+  })
+
+  it("forced past the live check, hq's own refusal of payments/** in Tier 2 is shown beside the Tier 2 field", async () => {
+    const hq = createFakeHq()
+    // the live check says fine (as if it were skipped); the save is judged by the fake's real validator
+    intercept(hq, async (path) =>
+      path === VALIDATE ? Response.json({ ok: true, violations: [] }) : undefined,
+    )
+    const app = await runner(hq)
+    const tiers = region(app, "Tests and gates by blast radius")
+    await app.user.type(tiers.getByLabelText("Core journey paths (one per line)"), "payments/**")
+    await app.user.click(await saveReady(app))
+    const alert = await app.findByRole("alert")
+    expect(alert.textContent).toMatch(/^Policy refused: tiers\.tier2\.paths/)
+    expect(tiers.getByText(/^tiers\.tier2\.paths\.0: /)).toBeTruthy()
+    expect(saves(hq)).toHaveLength(1)
+    expect(hq.state.autonomy.version).toBe(0)
+    expect(cachedPolicy(app)?.policy.tiers.tier2.paths).toEqual([])
   })
 
   it("while hq is still looking at an edit Save is off and the bar says so", async () => {
@@ -419,7 +450,7 @@ describe("live validation: a read on edits only", () => {
       timeout: 4000,
     })
     first.release()
-    await new Promise((r) => setTimeout(r, 50))
+    await flush()
     expect(tiers.getByText(/tiers\.tier2\.paths/)).toBeTruthy()
     expect((app.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(
       true,
@@ -473,7 +504,7 @@ describe("budgets, reserve, notifications, tiers and sandbox", () => {
       expect(
         (app.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled,
       ).toBe(true)
-      await new Promise((r) => setTimeout(r, 600))
+      await pastQuietMoment()
       expect(validations(hq)).toHaveLength(0)
       expect(saves(hq)).toHaveLength(0)
     })
@@ -783,6 +814,11 @@ describe("the stored policy cannot be read: the repair path", () => {
     const app = await repairScreen(hq)
     await app.user.click(app.getByRole("button", { name: "Repair the stored policy" }))
     expect(saves(hq)).toHaveLength(0)
+    // the question says, in plain words, that nothing of version 7 carries over
+    expect(app.getByText(/Nothing in version 7 carries over/)).toBeTruthy()
+    expect(app.getByText(/which can be higher than what was stored/)).toBeTruthy()
+    expect(app.getByText("Version 7 stays in the history but is not applied.")).toBeTruthy()
+    expect(app.getByText("Review the policy after the repair.")).toBeTruthy()
     await app.user.click(app.getByRole("button", { name: "Replace with the defaults" }))
     await app.findByRole("heading", { name: "Autonomy by signal class" })
     expect(saves(hq)).toHaveLength(1)
@@ -792,8 +828,15 @@ describe("the stored policy cannot be read: the repair path", () => {
     expect(body.replaceUnreadable).toBe(7)
     expect(body.policy).toEqual(DEFAULT_POLICY)
     expect(hq.state.autonomyUnreadable).toBeNull()
-    // the normal editor is back and reads version 8
+    // the normal editor is back and reads version 8, with a word to the founder
     expect(cachedPolicy(app)?.version).toBe(8)
+    expect(
+      (await app.findByText(/^Repaired: version 8 replaced the unreadable version 7/)).tagName,
+    ).toBe("OUTPUT")
+    expect(app.queryByRole("alert")).toBeNull()
+    // the word goes at the first edit
+    await editSentry(app)
+    expect(app.queryByText(/^Repaired: version 8/)).toBeNull()
   })
 
   it("Cancel closes the question and sends nothing", async () => {
@@ -846,6 +889,11 @@ describe("the stored policy cannot be read: the repair path", () => {
     await app.findByRole("heading", { name: "Autonomy by signal class" })
     expect(saves(hq)).toHaveLength(1)
     expect(cachedPolicy(app)?.version).toBe(8)
+    // the editor opens with hq's words and the plain line, not in silence
+    const notice = await app.findByText(/changed since you looked/)
+    expect(notice.tagName).toBe("OUTPUT")
+    expect(notice.textContent).toContain("The policy changed since you loaded it")
+    expect(notice.textContent).toContain("Nothing was saved")
   })
 
   it("a generic 500 is the error panel with Retry, never the repair", async () => {

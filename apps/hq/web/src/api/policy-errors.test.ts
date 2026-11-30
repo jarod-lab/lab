@@ -19,7 +19,7 @@ describe("an error's hint", () => {
     expect(e.hint).toBe("autonomy.sentry: above the ceiling")
   })
 
-  it("is null when hq sent none, and never read from a better-auth body", () => {
+  it("is null when hq sent none; a top-level hint (better-auth's body shape) is read too", () => {
     expect(reply(409, { code: "CONFLICT", message: "x" }).hint).toBeNull()
     expect(errorFromReply(403, new Headers(), { code: "X", message: "m", hint: "h" }).hint).toBe(
       "h",

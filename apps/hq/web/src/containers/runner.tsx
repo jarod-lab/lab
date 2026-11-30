@@ -73,11 +73,14 @@ function Editor({
   policy,
   autonomy,
   changes,
+  carried,
 }: {
   status: FactoryStatus
   policy: Policy
   autonomy: AutonomyPolicyView
   changes: UseQueryResult<{ changes: PolicyChangeView[] }>
+  /** A word the repair left for the founder (it unmounted before it could say it); gone at the first edit. */
+  carried: string | null
 }) {
   const { client, queryClient } = useHq()
   const { pending, errors, notice, write } = useOneWrite({
@@ -88,6 +91,10 @@ function Editor({
   const [conflict, setConflict] = useState(false)
   const [refused, setRefused] = useState<ViolationView[]>([])
   const [hidden, setHidden] = useState<string | null>(null)
+  const [carriedShown, setCarriedShown] = useState(true)
+  // One Save at a time, decided synchronously: a second click of the same tick is dropped, so it is
+  // never answered with the lock's "Another change is in flight" beside the first one's success.
+  const saving = useRef(false)
   const [verdict, setVerdict] = useState<{
     key: string
     violations: ViolationView[]
@@ -135,6 +142,7 @@ function Editor({
   }
 
   const onDraft = (next: PolicyConfigView) => {
+    setCarriedShown(false)
     if (!conflict) forget()
     setDraft((previous) => ({ policy: next, base: previous?.base ?? autonomy.version }))
   }
@@ -149,7 +157,9 @@ function Editor({
   }
 
   const onSave = (note?: string) => {
-    if (draft === null) return
+    if (draft === null || saving.current) return
+    saving.current = true
+    setCarriedShown(false)
     const attempt = draft
     setHidden(null)
     setRefused([])
@@ -181,6 +191,7 @@ function Editor({
         throw error
       }
     }).then(() => {
+      saving.current = false
       if (succeeded) setDraft(null)
     })
   }
@@ -201,7 +212,7 @@ function Editor({
       saving={pending === SAVE}
       saveError={shownError}
       conflict={conflict}
-      notice={notice}
+      notice={notice ?? (carriedShown ? carried : null)}
       onSave={onSave}
       onDiscard={onDiscard}
       onReload={onReload}
@@ -214,13 +225,21 @@ function Editor({
  * The stored policy does not read. The one way back: a confirmed save of the defaults over the
  * unreadable version, naming it twice. Its own one-write lock; never sent on load, never retried.
  */
-function Repair({ error }: { error: HqError }) {
+function Repair({
+  error,
+  onDone,
+}: {
+  error: HqError
+  /** What to tell the founder once the editor is back (this panel is gone by then). */
+  onDone(notice: string): void
+}) {
   const { client, queryClient } = useHq()
   const version = unreadableVersion(error)
   const { pending, errors, write } = useOneWrite({
     queryClient,
     invalidate: [hqKeys.autonomy(), hqKeys.factoryStatus()],
   })
+  const sending = useRef(false)
   return (
     <PolicyRepair
       message={error.message}
@@ -228,7 +247,9 @@ function Repair({ error }: { error: HqError }) {
       pending={pending !== null}
       error={errors[REPAIR] ?? null}
       onRepair={() => {
-        if (version === null) return
+        if (version === null || sending.current) return
+        sending.current = true
+        let told: string | null = null
         void write(REPAIR, async () => {
           try {
             await client.updateAutonomyPolicy({
@@ -237,11 +258,18 @@ function Repair({ error }: { error: HqError }) {
               policy: structuredClone(DEFAULT_POLICY),
             })
           } catch (failure) {
-            throw failure instanceof HqError && failure.kind === "conflict"
-              ? changedSinceYouLooked(failure)
-              : failure
+            if (failure instanceof HqError && failure.kind === "conflict") {
+              const changed = changedSinceYouLooked(failure)
+              told = changed.message
+              throw changed
+            }
+            throw failure
           }
-          return `The stored policy was replaced with the defaults (version ${version + 1}).`
+          told = `Repaired: version ${version + 1} replaced the unreadable version ${version}. Every setting is the default: review the policy.`
+          return told
+        }).then(() => {
+          sending.current = false
+          if (told !== null) onDone(told)
         })
       }}
     />
@@ -267,6 +295,8 @@ export function Runner() {
     queryFn: () => client.listPolicyChanges({ limit: LOG_LIMIT }),
   })
   const header = <RunnerHeader pauseControl={<PauseSwitch />} />
+  // The repair's closing word travels here: the repair panel is gone when the editor opens.
+  const [carried, setCarried] = useState<string | null>(null)
 
   // hq fails closed on a stored policy that does not read; this is checked before anything else, even
   // over data an earlier read left behind.
@@ -274,7 +304,7 @@ export function Runner() {
     return (
       <>
         {header}
-        <Repair error={autonomy.error} />
+        <Repair error={autonomy.error} onDone={setCarried} />
       </>
     )
   }
@@ -286,6 +316,7 @@ export function Runner() {
         policy={policy.data}
         autonomy={autonomy.data}
         changes={changes}
+        carried={carried}
       />
     )
   }

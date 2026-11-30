@@ -3392,6 +3392,11 @@ describe("a stored policy that does not read: the fake answers as hq does", () =
         expect(savedPolicyReplySchema.safeParse(faked.json).success).toBe(true)
         const noBefore = (r: { json: Record<string, unknown> }) =>
           (r.json.changes as Record<string, unknown>[]).every((c) => !("before" in c))
+        // `every` is true of an empty list: the repair must report changes, and the same leaves on both
+        const changePaths = (r: { json: Record<string, unknown> }) =>
+          (r.json.changes as { path: string }[]).map((c) => c.path).sort()
+        expect(changePaths(real).length).toBeGreaterThan(0)
+        expect(changePaths(faked)).toEqual(changePaths(real))
         expect(noBefore(real)).toBe(true)
         expect(noBefore(faked)).toBe(true)
       } else {

@@ -36,8 +36,7 @@ describe("PolicyRepair", () => {
     const { view, onRepair, user } = setup()
     await user.click(view.getByRole("button", { name: "Repair the stored policy" }))
     expect(onRepair).not.toHaveBeenCalled()
-    expect(view.getByText(/defaults as version 8/)).toBeTruthy()
-    expect(view.getByText(/Version 7 stays stored/)).toBeTruthy()
+    expect(view.getByText(/saved as version 8/)).toBeTruthy()
     expect(view.getByText(/hq checks it like any other save/)).toBeTruthy()
     await user.click(view.getByRole("button", { name: "Cancel" }))
     expect(onRepair).not.toHaveBeenCalled()
@@ -46,13 +45,33 @@ describe("PolicyRepair", () => {
     expect(onRepair).toHaveBeenCalledTimes(1)
   })
 
-  it("lists what the defaults are, from the built-in defaults, so nothing is a surprise", async () => {
+  it("says in plain words that nothing of the unreadable version carries over, and what the defaults put back", async () => {
     const { view, user } = setup()
     await user.click(view.getByRole("button", { name: "Repair the stored policy" }))
+    // the founder cannot see what version 7 held: all of it is replaced
+    expect(
+      view.getByText("Nothing in version 7 carries over. Every setting becomes the default."),
+    ).toBeTruthy()
     const text = view.container.textContent ?? ""
     expect(text).toMatch(/every class on Observe/i)
-    expect(text).toMatch(/3 attempts per item/)
-    expect(text).toMatch(/40 per day/)
+    expect(text).toMatch(
+      /3 attempts per item and 40 per day, which can be higher than what was stored/,
+    )
+    expect(text).toMatch(/a turn limit of 60 and a timeout of 20 minutes/)
+    expect(text).toMatch(/reserve 0/)
+    expect(text).toMatch(/all 8 sandbox tools back on/)
+    expect(text).toMatch(
+      /no extra Tier 1 paths, no Tier 2 paths or journeys, and the default checks texts/,
+    )
+    expect(text).toMatch(/notifications push for 4 events and digest for the rest/)
+    expect(view.getByText("Review the policy after the repair.")).toBeTruthy()
+  })
+
+  it("version N stays in the history but is not applied: it never reads as 'my settings are kept'", async () => {
+    const { view, user } = setup()
+    await user.click(view.getByRole("button", { name: "Repair the stored policy" }))
+    expect(view.getByText("Version 7 stays in the history but is not applied.")).toBeTruthy()
+    expect(view.container.textContent).not.toMatch(/stays stored|kept|keeps/i)
   })
 
   it("a message with no version offers no repair and says why", () => {

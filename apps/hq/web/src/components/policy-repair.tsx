@@ -21,6 +21,7 @@ export interface PolicyRepairProps {
  */
 export function PolicyRepair({ message, version, pending, error, onRepair }: PolicyRepairProps) {
   const d = DEFAULT_POLICY
+  const pushed = Object.values(d.notifications).filter((channel) => channel === "push").length
   return (
     <section
       aria-labelledby="policy-repair"
@@ -46,9 +47,17 @@ export function PolicyRepair({ message, version, pending, error, onRepair }: Pol
             pending={pending}
             onConfirm={onRepair}
           >
-            <span className="block">
-              {`This saves the built-in defaults as version ${version + 1}: every class on Observe, ${d.attempts.perItem} attempts per item, ${d.attempts.perDay} per day, a turn limit of ${d.attempts.turnLimit}, a timeout of ${d.attempts.timeoutMinutes} minutes, no reserve, all ${d.sandboxTools.length} sandbox tools. Version ${version} stays stored. hq checks it like any other save.`}
+            <span className="block font-medium text-foreground">
+              {`Nothing in version ${version} carries over. Every setting becomes the default.`}
             </span>
+            <span className="mt-1.5 block">
+              {`This is saved as version ${version + 1}: every class on Observe; ${d.attempts.perItem} attempts per item and ${d.attempts.perDay} per day, which can be higher than what was stored; a turn limit of ${d.attempts.turnLimit} and a timeout of ${d.attempts.timeoutMinutes} minutes; reserve ${d.headroomReservePercent}; all ${d.sandboxTools.length} sandbox tools back on; no extra Tier 1 paths, no Tier 2 paths or journeys, and the default checks texts; notifications push for ${pushed} events and digest for the rest.`}
+            </span>
+            <span className="mt-1.5 block">Review the policy after the repair.</span>
+            <span className="mt-1.5 block">
+              {`Version ${version} stays in the history but is not applied.`}
+            </span>
+            <span className="block">hq checks it like any other save.</span>
           </ConfirmInline>
         </div>
       )}

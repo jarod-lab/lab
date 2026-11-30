@@ -249,6 +249,23 @@ describe("the policy editor: levels, Save, Discard", () => {
     expect(saves(hq)).toHaveLength(1)
   })
 
+  it("a draft keeps the version it began on: after another founder saved and the page read it again, Save is still refused", async () => {
+    const hq = createFakeHq()
+    const app = await runner(hq)
+    await editSentry(app)
+    const save = await saveReady(app)
+    // another founder saved version 5, and this page read the policy again (a pause elsewhere does that)
+    hq.state.autonomy.version = 5
+    await app.queryClient.invalidateQueries({ queryKey: hqKeys.autonomy() })
+    await waitFor(() => expect(cachedPolicy(app)?.version).toBe(5))
+    await app.user.click(save)
+    const alert = await app.findByRole("alert")
+    expect(alert.textContent).toMatch(/changed since you looked/)
+    // nothing was written over the other founder's version
+    expect(hq.state.autonomy.version).toBe(5)
+    expect((saves(hq)[0]?.body as { baseVersion: number }).baseVersion).toBe(0)
+  })
+
   it("Discard restores the saved policy without a request", async () => {
     const hq = createFakeHq()
     const app = await runner(hq)

@@ -13,6 +13,48 @@ import { z } from "zod"
  * hq's operations by `tests/hq/client.test.ts`, which runs this client against hq itself.
  */
 
+/** hq's ten readiness checks, in its order (`apps/hq/src/policy/readiness.ts`; a test pins it). */
+export const READINESS_CHECK_IDS = [
+  "preview_deploys",
+  "seeded_data",
+  "one_command",
+  "source_maps",
+  "release_tracking",
+  "session_replay",
+  "e2e_core_journeys",
+  "e2e_on_production",
+  "feature_flags",
+  "revert_rollback",
+] as const
+export type ReadinessCheckId = (typeof READINESS_CHECK_IDS)[number]
+export type ProbeStatus = "pass" | "partial" | "missing" | "unknown"
+
+/** One check's result as `record_readiness_result` takes it. */
+export interface ResultInput {
+  checkId: ReadinessCheckId
+  status: ProbeStatus
+  detail: string
+  evidence: string[]
+  data?: { journeys: { id: string; covered: boolean }[] }
+}
+
+const readinessCheckReply = z.object({
+  id: z.string(),
+  status: z.enum(["pass", "partial", "missing", "unknown"]),
+  source: z.enum(["probe", "attested", "none"]),
+  probedAt: z.string().nullable(),
+})
+const readinessRepoReply = z.object({
+  repo: z.string(),
+  probedAt: z.string().nullable(),
+  probeRequestedAt: z.string().nullable(),
+  groups: z.array(z.object({ id: z.string(), checks: z.array(readinessCheckReply) })),
+})
+const readinessReply = z.object({ repos: z.array(readinessRepoReply) })
+const recordReadinessReply = z.object({ recorded: z.number().int() })
+/** One repo's readiness as `get_readiness` answers it, cut to what the probe schedule reads. */
+export type ReadinessRepoRow = z.infer<typeof readinessRepoReply>
+
 export type EntryKind = "fact" | "voice" | "decision" | "playbook" | "customer"
 export type RunOutcome = "succeeded" | "failed" | "stopped"
 export type Runner = "eve" | "sandbox" | "box"
@@ -533,6 +575,22 @@ export interface HqClient {
   askQuestion(input: AskQuestionInput): Promise<QuestionView>
   getWorkItem(input: { itemId: string }): Promise<WorkItemDetail>
   runVerificationSweep(): Promise<SweepResult>
+  /**
+   * What hq knows about a repo's readiness: per check its status, source and when it was last
+   * probed, and a founder's pending probe request. A repo hq does not know is no row. Only the
+   * facts the probe schedule decides on are parsed; the findings and evidence (outside text) are
+   * not read here.
+   */
+  getReadiness(input?: { repo?: string }): Promise<{ repos: ReadinessRepoRow[] }>
+  /**
+   * Records what a probe found (one to ten results, each check once, for a lower-case repo hq
+   * knows). hq stamps the time. A result is evidence: it can only lower what an agent may do.
+   * It also fulfils the repo's pending probe request.
+   */
+  recordReadinessResults(input: {
+    repo: string
+    results: ResultInput[]
+  }): Promise<{ recorded: number }>
 }
 
 export interface HqClientOptions {
@@ -686,5 +744,8 @@ export function createHqClient(options: HqClientOptions): HqClient {
       call("POST", `/v1/work-items/${enc(itemId)}/questions`, questionViewReply, body),
     getWorkItem: ({ itemId }) => call("GET", `/v1/work-items/${enc(itemId)}`, workItemDetailReply),
     runVerificationSweep: () => call("POST", "/v1/work/verification-sweep", sweepReply, {}),
+    getReadiness: ({ repo } = {}) => call("GET", `/v1/readiness${query({ repo })}`, readinessReply),
+    recordReadinessResults: ({ repo, results }) =>
+      call("POST", "/v1/readiness/results", recordReadinessReply, { repo, results }),
   }
 }

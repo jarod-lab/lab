@@ -4,11 +4,13 @@ import {
   boolean,
   check,
   date,
+  doublePrecision,
   index,
   integer,
   jsonb,
   numeric,
   pgSchema,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -41,6 +43,9 @@ import {
 // Phase 5: the policy vocabulary. The schema imports it, never the reverse.
 import { JOURNEY_ID_PATTERN } from "../policy/constants"
 import type { PolicyConfig, ProbeStatus, ReadinessCheckId } from "../policy/types"
+
+// Phase 6: the intent vocabulary. The schema imports it, never the reverse.
+import { GOAL_STATES, METRIC_SOURCES, REFINEMENT_STATUSES } from "../intent/constants"
 
 /**
  * hq's own tables live in the `hq` Postgres schema, beside starter's auth tables in `public`
@@ -709,5 +714,130 @@ export const readinessSetups = hq.table(
       "readiness_setups_journey_id_slug",
       sql`${t.journeyId} IS NULL OR ${t.journeyId} ~ ${sql.raw(`'${JOURNEY_ID_PATTERN.source}'`)}`,
     ),
+  ],
+)
+
+/**
+ * A founder's goal: one metric, its baseline and target. `current` is not stored here: it is the
+ * newest `goal_values` row for a `founder` source, or computed from the linked items for
+ * `items_done` (stored as baseline 0, target 100, unit "%"). Baseline and target differ, or there
+ * is no progress to compute.
+ */
+export const goals = hq.table(
+  "goals",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    metricLabel: text("metric_label").notNull(),
+    unit: text("unit").notNull(),
+    baseline: doublePrecision("baseline").notNull(),
+    target: doublePrecision("target").notNull(),
+    source: text("source", { enum: METRIC_SOURCES }).notNull(),
+    state: text("state", { enum: GOAL_STATES }).notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: at("created_at").notNull(),
+    updatedAt: at("updated_at").notNull(),
+  },
+  (t) => [
+    index("goals_state_idx").on(t.state),
+    check("goals_baseline_ne_target", sql`${t.baseline} <> ${t.target}`),
+  ],
+)
+
+/**
+ * A number the founder entered for a goal. Insert-only by convention (no trigger): the newest by
+ * `(at, id)` is the current value. NaN and infinity are refused: they would poison the progress.
+ */
+export const goalValues = hq.table(
+  "goal_values",
+  {
+    id: text("id").primaryKey(),
+    goalId: text("goal_id")
+      .notNull()
+      .references(() => goals.id),
+    value: doublePrecision("value").notNull(),
+    note: text("note"),
+    enteredBy: text("entered_by").notNull(),
+    at: at("at").notNull(),
+  },
+  (t) => [
+    index("goal_values_goal_at_idx").on(t.goalId, t.at),
+    check(
+      "goal_values_value_finite",
+      sql`${t.value} NOT IN ('NaN'::float8, 'Infinity'::float8, '-Infinity'::float8)`,
+    ),
+  ],
+)
+
+/**
+ * A spec's identity: its goal, its repo and the entry (kind `spec`) that holds every version of its
+ * body. One spec per entry. The text is in the entry's versions, never copied here.
+ */
+export const specs = hq.table(
+  "specs",
+  {
+    id: text("id").primaryKey(),
+    goalId: text("goal_id")
+      .notNull()
+      .references(() => goals.id),
+    entryId: text("entry_id")
+      .notNull()
+      .references(() => entries.id),
+    repo: text("repo").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: at("created_at").notNull(),
+  },
+  (t) => [unique("specs_entry_id_unique").on(t.entryId), index("specs_goal_idx").on(t.goalId)],
+)
+
+/**
+ * The work item a spec step became. A step has one item (the primary key) and an item serves one
+ * step (unique `item_id`), so a retry or a double click cannot make a second.
+ */
+export const specItemLinks = hq.table(
+  "spec_item_links",
+  {
+    specId: text("spec_id")
+      .notNull()
+      .references(() => specs.id),
+    stepKey: text("step_key").notNull(),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => workItems.id),
+    createdBy: text("created_by").notNull(),
+    createdAt: at("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "spec_item_links_pkey", columns: [t.specId, t.stepKey] }),
+    unique("spec_item_links_item_id_unique").on(t.itemId),
+    check("spec_item_links_step_key_slug", sql`${t.stepKey} ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'`),
+  ],
+)
+
+/**
+ * A founder's ask that an agent refine a spec. At most one is `requested` per spec (a partial
+ * unique index); drafted and cancelled ones stay as history. `proposalId` is the proposal the
+ * agent's draft became.
+ */
+export const specRefinements = hq.table(
+  "spec_refinements",
+  {
+    id: text("id").primaryKey(),
+    specId: text("spec_id")
+      .notNull()
+      .references(() => specs.id),
+    baseVersion: integer("base_version").notNull(),
+    instructions: text("instructions"),
+    status: text("status", { enum: REFINEMENT_STATUSES }).notNull(),
+    requestedBy: text("requested_by").notNull(),
+    requestedAt: at("requested_at").notNull(),
+    proposalId: text("proposal_id").references(() => proposals.id),
+    draftedAt: at("drafted_at"),
+  },
+  (t) => [
+    uniqueIndex("spec_refinements_one_requested_idx")
+      .on(t.specId)
+      .where(sql`${t.status} = 'requested'`),
+    check("spec_refinements_base_version_positive", sql`${t.baseVersion} >= 1`),
   ],
 )

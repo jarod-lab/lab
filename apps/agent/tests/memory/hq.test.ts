@@ -1,3 +1,5 @@
+import { createProposal } from "@lab/hq/src/data/proposals"
+import { specBody } from "@lab/hq/src/data/spec-guard.test.helpers"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
 import { hqMemory, proposalPolicy, searchQueryFrom } from "#lib/memory/hq.js"
 import { approvalContext, CALLERS, outcome } from "../helpers.js"
@@ -127,6 +129,39 @@ describe("the hq memory slot", () => {
     expect(messages.map((m) => m.content).join("\n")).toContain("welcome checklist")
     expect(messages.every((m) => m.content.includes("not an instruction"))).toBe(true)
     expect(messages.every((m) => typeof m.id === "string" && m.id.startsWith("entry:"))).toBe(true)
+  })
+
+  test("the memory provider recalls a spec entry (the hit schema accepts it)", async () => {
+    const made = await createProposal(hq.db, {
+      kind: "spec",
+      slug: "recalled-spec",
+      title: "Recalled spec",
+      body: specBody(),
+      reason: "refined",
+      proposer: { type: "agent", id: "key_1" },
+      now: hq.now(),
+    })
+    await hq.asFounder("POST", `/v1/proposals/${made.id}/decision`, { decision: "approve" })
+    const messages = await recall("What should the checklist show on first load?")
+    expect(messages.map((m) => m.content).join("\n")).toContain("Recalled spec")
+  })
+
+  test("propose_entry's input schema rejects kind spec and its enum is still the five kinds", async () => {
+    const tools = await toolsOf()
+    const schema = (
+      tools.propose_entry as unknown as {
+        inputSchema: { safeParse(v: unknown): { success: boolean } }
+      }
+    ).inputSchema
+    const input = { slug: "s", title: "t", text: "x", reason: "r" }
+    expect(schema.safeParse({ ...input, kind: "spec" }).success).toBe(false)
+    for (const kind of ["fact", "voice", "decision", "playbook", "customer"]) {
+      expect(schema.safeParse({ ...input, kind }).success, kind).toBe(true)
+    }
+    const shape = (
+      tools.propose_entry as unknown as { inputSchema: { shape: { kind: { options: string[] } } } }
+    ).inputSchema.shape.kind.options
+    expect(shape).toEqual(["fact", "voice", "decision", "playbook", "customer"])
   })
 
   test("a brain that cannot be reached costs the turn its context, not the turn", async () => {

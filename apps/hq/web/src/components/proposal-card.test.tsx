@@ -67,6 +67,48 @@ describe("ProposalCard", () => {
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined()
   })
 
+  it("the Approvals page renders a spec proposal card with its whole text", () => {
+    // A 12-check, 12-step spec: well past every clamp and the 1200 character preview.
+    const lines = [
+      "Outcome: A new workspace sees a short checklist on first load.",
+      "",
+      "Acceptance checks:",
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `${i + 1}. Check number ${i + 1} of the spec, which a founder must read before deciding (e2e)`,
+      ),
+      "",
+      "Risk tier: Tier 2 · Core journeys. Core journey.",
+      "",
+      "Planned steps:",
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `${i + 1}. Step number ${i + 1} of the spec, which a founder must read before deciding (builder)`,
+      ),
+    ]
+    const text = lines.join("\n")
+    expect(text.length).toBeGreaterThan(1200)
+    const view = renderCard(
+      {},
+      proposalFixture({
+        kind: "spec",
+        slug: "checklist",
+        title: "T".repeat(150),
+        reason: "R".repeat(300),
+        body: { text },
+      }),
+    )
+    const card = view.getByRole("article")
+    expect(card.textContent).toContain("proposal · spec")
+    for (const line of lines.filter((l) => l !== "")) expect(card.textContent).toContain(line)
+    expect(card.textContent).not.toContain("…")
+    expect(view.container.querySelector("[class*='line-clamp']")).toBeNull()
+    expect(view.queryByRole("button", { name: "Show all" })).toBeNull()
+    expect(view.getByRole("button", { name: "Approve" })).toBeTruthy()
+  })
+
   it("renders no inline style", () => {
     const view = renderCard({}, proposalFixture({ title: HOSTILE_TITLE, reason: HOSTILE_REASON }))
     expect(view.container.querySelector("[style]")).toBeNull()

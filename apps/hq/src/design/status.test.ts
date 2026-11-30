@@ -167,6 +167,11 @@ describe("the branch convention", () => {
     expect(parseDesignBranch(ref)).toBeNull()
   })
 
+  it("a prefix of dots still parses: the recorder refuses it, not the parser", () => {
+    // Task 9's recordVersion only accepts designBranch(<configured prefix>, slug, next number).
+    expect(parseDesignBranch("../design-x-v1")).toEqual({ slug: "x", version: 1 })
+  })
+
   it("designBranch builds what parseDesignBranch reads back", () => {
     expect(designBranch("agent/", "onboarding-checklist", 3)).toBe(
       "agent/design-onboarding-checklist-v3",

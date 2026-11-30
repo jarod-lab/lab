@@ -18,10 +18,14 @@ export const DESIGN_PR_STATES = ["open", "merged", "closed"] as const
 export type DesignPrState = (typeof DESIGN_PR_STATES)[number]
 
 /** Lower-case words joined by single hyphens: it is a file name and a branch segment. */
-export const DESIGN_SLUG_PATTERN = "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const SLUG_BODY = "[a-z0-9]+(?:-[a-z0-9]+)*"
+export const DESIGN_SLUG_PATTERN = `^${SLUG_BODY}$`
+const SLUG = new RegExp(DESIGN_SLUG_PATTERN)
 
-const BRANCH = /^[\w.-]+\/design-([a-z0-9]+(?:-[a-z0-9]+)*)-v([1-9]\d*)$/
+// The prefix is `[\w.-]+` as I23 pins it, so "../design-x-v1" parses. Task 9's recordVersion
+// refuses any branch that is not exactly `designBranch(prefix, slug, next)` for the configured
+// prefix, and Task 15 URL-encodes every segment of a branch link.
+const BRANCH = new RegExp(`^[\\w.-]+/design-(${SLUG_BODY})-v([1-9]\\d*)$`)
 
 function assertSlug(slug: string): void {
   if (!SLUG.test(slug)) throw new Error(`not a design slug: ${JSON.stringify(slug)}`)

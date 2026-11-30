@@ -44,7 +44,7 @@ import {
 import { JOURNEY_ID_PATTERN } from "../policy/constants"
 import type { PolicyConfig, ProbeStatus, ReadinessCheckId } from "../policy/types"
 
-// Phase 6: the intent vocabulary. The schema imports it, never the reverse.
+// Phase 6: the design and intent vocabularies. The schema imports them, never the reverse.
 import {
   DESIGN_AUTHOR_TYPES,
   DESIGN_COMMENT_STATUSES,

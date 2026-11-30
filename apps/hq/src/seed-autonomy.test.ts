@@ -155,6 +155,36 @@ describe("seed-autonomy.mjs", () => {
     expect(resumed.status).toBe(200)
   })
 
+  it("a fresh hq that is already paused: the seed throws before it saves anything", async () => {
+    const other = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    try {
+      const otherCookie = (await other.signUp("founder@example.com")).cookie
+      await seedWork({ baseUrl: BASE, cookie: otherCookie, fetch: appFetch(other) })
+      const paused = await other.app.request(`${BASE}/v1/autonomy/pause`, {
+        method: "POST",
+        headers: { cookie: otherCookie, origin: BASE, "content-type": "application/json" },
+        body: "{}",
+      })
+      expect(paused.status).toBe(200)
+      const sent: string[] = []
+      const spy: typeof fetch = async (input, init) => {
+        sent.push(`${init?.method ?? "GET"} ${new URL(urlOf(input)).pathname}`)
+        return appFetch(other)(input, init)
+      }
+      await expect(
+        seedAutonomy({ baseUrl: BASE, cookie: otherCookie, fetch: spy }),
+      ).rejects.toThrow(/did not pause it/i)
+      // no policy save, no pause, no resume: the policy is still at version 0
+      expect(sent.filter((call) => call.startsWith("POST "))).toEqual([])
+      const policy = (await (
+        await other.app.request(`${BASE}/v1/autonomy/policy`, { headers: { cookie: otherCookie } })
+      ).json()) as { version: number }
+      expect(policy.version).toBe(0)
+    } finally {
+      await other.close()
+    }
+  })
+
   it("skips the pause step under allowRemote: the seed neither pauses nor resumes a live org", async () => {
     const other = await createHqHarness({ founderEmails: ["founder@example.com"] })
     try {

@@ -7,6 +7,8 @@ import {
   factoryStatusFixture,
   readinessFixture,
   WORK_IDS,
+  workItemFixture,
+  workItemsFixture,
 } from "../test/fixtures"
 import { createHqClient } from "./client"
 import { HqError } from "./errors"
@@ -368,5 +370,66 @@ describe("the autonomy methods of the hq client", () => {
     expect(res2.status).toBe(404)
     expect(fakeViolations).toHaveLength(2)
     fakeViolations.length = 0
+  })
+
+  // What the item detail cannot carry, the fake refuses to guess (a FakeHqError and a violation):
+  // hq stores the reviewed head on every finished fix, but the detail shows it only inside `reviewer`.
+  describe("a merge verdict the fake cannot work out from the item detail", () => {
+    const review = workItemFixture()
+    const reviewFix = review.attemptList.find((a) => a.kind === "fix")
+    if (!reviewFix) throw new Error("the review fixture has a fix")
+    /** The review item with its fix finished and unreviewed (failed), as hq stores it with the head. */
+    const unreviewed = (prFiles: number | null) => {
+      const fix = { ...reviewFix, result: "rejected" as const, reviewer: null }
+      return workItemFixture({
+        attemptList: [fix],
+        pullRequest: review.pullRequest ? { ...review.pullRequest, files: prFiles } : null,
+      })
+    }
+    const withItem = (item: ReturnType<typeof workItemFixture>) =>
+      setup({ workItems: { ...workItemsFixture(), [item.id]: item } })
+    /** Ask, and take the violations the fake recorded (the client only says hq could not be reached). */
+    const violationsOf = async (client: ReturnType<typeof setup>["client"]) => {
+      await failure(client.getMergeVerdict(WORK_IDS.review))
+      return fakeViolations.splice(0).map((e) => e.message)
+    }
+
+    it("a finished fix with no reviewer and a complete file count is a violation, never a Tier 1 answer", async () => {
+      const { client } = withItem(unreviewed(2))
+      expect(await violationsOf(client)).toEqual([expect.stringMatching(/reviewed head/)])
+    })
+
+    it("so is one under decided auto-merge, whatever the count", async () => {
+      const decided = autonomyPolicyFixture()
+      decided.decisions.autoMerge = true
+      const item = unreviewed(7)
+      const { client } = setup({
+        autonomy: decided,
+        workItems: { ...workItemsFixture(), [item.id]: item },
+      })
+      expect(await violationsOf(client)).toEqual([expect.stringMatching(/reviewed head/)])
+    })
+
+    it("with a count that cannot match and auto-merge undecided the hidden head changes nothing: Tier 1", async () => {
+      const { client } = withItem(unreviewed(7))
+      expect(await client.getMergeVerdict(WORK_IDS.review)).toMatchObject({
+        tier: "tier1",
+        pathsKnown: false,
+      })
+      expect(fakeViolations).toHaveLength(0)
+    })
+
+    it("a full list of newest attempts with no fix of the current cycle is a violation", async () => {
+      const base = workItemFixture()
+      const attemptList = Array.from({ length: 50 }, (_, i) => ({
+        ...(base.attemptList[0] as (typeof base.attemptList)[number]),
+        id: `00000000-0000-4000-8000-00000000${String(1000 + i)}`,
+        number: i + 1,
+        kind: "investigate" as const,
+      }))
+      const item = workItemFixture({ attemptList, pullRequest: null })
+      const { client } = withItem(item)
+      expect(await violationsOf(client)).toEqual([expect.stringMatching(/newest 50 attempts/)])
+    })
   })
 })

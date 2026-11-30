@@ -722,7 +722,8 @@ export function autonomyRoutes(env: Env) {
    * (`buildMergeVerdict`, data/enforce.ts): the newest fix of the current cycle, the pull request's
    * file count, head, checks and size, the reviewer's verdict and head, the state's own policy,
    * decisions and unlocks, then the real `evaluateMerge` and `filesKnown`. It never invents a tier.
-   * What the detail cannot carry (more attempts than it lists) is a FakeHqError, not a guess.
+   * What the detail cannot carry (more attempts than it lists; the reviewed head of a fix with no reviewer) is a
+   * FakeHqError, not a guess.
    */
   function computedVerdict(item: WorkItemDetail): MergeVerdictView {
     const pr = item.pullRequest
@@ -734,6 +735,24 @@ export function autonomyRoutes(env: Env) {
       return env.fail(
         `${item.displayId}'s detail lists its newest ${ATTEMPTS_SHOWN} attempts and no fix of the ` +
           "current cycle: the fake cannot tell whether hq would find one, so it gives no verdict",
+        true,
+      )
+    }
+    // hq stores the reviewed head on EVERY finished fix (data/attempts.ts), but the detail shows it only
+    // inside `reviewer`, which exists only with a verdict. A finished fix with no reviewer on a PR hides
+    // a head that decides the answer when the count matches (tier and paths known) or auto-merge is
+    // decided (head_changed): the fake cannot work it out, so it refuses rather than say Tier 1.
+    if (
+      pr &&
+      fix &&
+      fix.status === "finished" &&
+      fix.reviewer === null &&
+      ((pr.files !== null && fix.files.length === pr.files) || decisions().autoMerge.allowed)
+    ) {
+      return env.fail(
+        `${item.displayId}'s fix ${fix.number} finished with no reviewer and the item has a pull ` +
+          "request: hq stores that fix's reviewed head but the detail does not show it, so the fake " +
+          "cannot work out the verdict",
         true,
       )
     }

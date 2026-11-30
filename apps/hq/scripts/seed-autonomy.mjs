@@ -169,6 +169,9 @@ export async function seedAutonomy({
   // The policy: one saved version, a narrower day. Found by its value, so a re-run (or a policy a
   // founder has saved since) is left alone; baseVersion is read just before the save.
   const policy = await api("GET", "/v1/autonomy/policy")
+  // A pause that is not this run's is a founder's kill switch: the seed never lifts it, in any mode,
+  // and it writes nothing before it knows (the reply carries the pause).
+  if (policy.pause.paused) throw new Error(PAUSED_ELSEWHERE)
   if (policy.version > 0 && policy.policy.attempts.perDay === SEEDED_PER_DAY) found.push("policy")
   else if (policy.version > 0) {
     found.push("policy")
@@ -186,9 +189,6 @@ export async function seedAutonomy({
     })
     built.push("policy")
   }
-
-  // A pause that is not this run's is a founder's kill switch: the seed never lifts it, in any mode.
-  if (policy.pause.paused) throw new Error(PAUSED_ELSEWHERE)
 
   // The kill switch: one pause and one resume, once. Found by an audit row of kind `paused`. Never
   // on a base url that is not this machine: pausing a live organization is not the seed's to do.

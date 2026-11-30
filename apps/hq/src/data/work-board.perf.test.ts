@@ -8,15 +8,12 @@
 // Run in-process Postgres (PGlite) with hq's real migrations, like work-board.test.ts.
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 
-import { eq } from "drizzle-orm"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   agentQuestions,
-  attempts,
   contractItems,
   mergeApprovals,
-  pullRequests,
   signals,
   spend,
   verificationWindows,
@@ -36,7 +33,7 @@ import {
   seedPullRequest,
 } from "./work.test.helpers"
 import { currentPullRequest, toWorkItemRow } from "./work-items"
-import { workBoard } from "./work-board"
+import { workBoard, workItemSummaries } from "./work-board"
 import { appendEvent } from "./work-events"
 
 const MIN = 1
@@ -59,7 +56,7 @@ type Queryable = {
 }
 type PgliteLike = Queryable & { transaction: (fn: (tx: Queryable) => Promise<unknown>) => unknown }
 
-export function instrument(db: unknown): Instrumented {
+function instrument(db: unknown): Instrumented {
   const client = (db as { $client: PgliteLike }).$client
   const state = { n: 0, delayMs: 0 }
   const wrap = (target: Queryable): Queryable =>
@@ -464,6 +461,9 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
   }
 
   const asJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
+  /** Every item, in `FAC-` order: what the list operation hands to `workItemSummaries`. */
+  const allItems = async () =>
+    (await db().select().from(workItems).orderBy(workItems.number)).map(toWorkItemRow)
 
   // ---- 1. the characterization ------------------------------------------------------------------
   describe("the recorded board and status", () => {
@@ -473,6 +473,7 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
         board: await workBoard(db(), NOW),
         boardClaim: await workBoard(db(), NOW, { dispatch: "claim" }),
         status: await factoryStatus(db(), NOW),
+        list: await workItemSummaries(db(), await allItems(), NOW),
       })
       if (!existsSync(FIXTURE)) {
         writeFileSync(FIXTURE, `${JSON.stringify(actual, null, 2)}\n`)
@@ -508,33 +509,13 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
 
   // The board picks each item's pull request in memory; `currentPullRequest` picks it in SQL.
   describe("the pull request of the current cycle", () => {
-    it("is the one currentPullRequest picks, for every item, including odd attempt links", async () => {
+    it("is the one currentPullRequest picks, for every item of the scenario", async () => {
       await seedScenario()
-      // A pull request that remembers another item's attempt of this cycle, one that remembers an
-      // attempt that does not exist, and an attempt with no branch.
-      const other = await seedItem(db(), { state: "attempt", title: "owns the attempt", cycle: 2 })
-      const theirs = await seedAttempt(db(), other.id, { number: 1, cycle: 2, branch: null })
-      const linked = await seedItem(db(), { state: "review", title: "links elsewhere", cycle: 2 })
-      await seedAttempt(db(), linked.id, { number: 1, cycle: 2, result: "approved", branch: "x" })
-      await seedPullRequest(db(), linked.id, { number: 50, branch: "x", attemptId: theirs.id })
-      await seedPullRequest(db(), linked.id, {
-        number: 51,
-        branch: "x",
-        attemptId: "no-such-attempt",
-      })
-      await seedPullRequest(db(), linked.id, { number: 52, branch: "y", attemptId: null })
-      const unbranched = await seedItem(db(), { state: "review", title: "no branch", cycle: 2 })
-      await seedAttempt(db(), unbranched.id, { number: 1, cycle: 2, result: "approved" })
-      await seedAttempt(db(), unbranched.id, { number: 2, cycle: 1, branch: "z" })
-      await seedPullRequest(db(), unbranched.id, { number: 60, branch: "z" })
-      await seedPullRequest(db(), unbranched.id, { number: 61, branch: "w" })
-
       const board = await workBoard(db(), NOW)
       const cards = board.columns.flatMap((c) => c.items)
       expect(cards.length).toBeGreaterThan(20)
-      const rows = await db().select().from(workItems)
       let withPullRequest = 0
-      for (const row of rows) {
+      for (const row of await db().select().from(workItems)) {
         const card = cards.find((c) => c.id === row.id)
         if (!card) continue
         const sql = await currentPullRequest(db() as never, toWorkItemRow(row))
@@ -542,6 +523,91 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
         if (sql) withPullRequest += 1
       }
       expect(withPullRequest).toBeGreaterThan(5)
+    })
+
+    // One item of cycle 2 per rule. Its NEWEST pull request is the one the rule is about; an older
+    // pull request (70, on a branch no attempt reported) always qualifies. So the answer is the
+    // newest when the rule lets it count, and 70 when it does not: a flipped rule changes it.
+    const OLDER = minutesAfter(NOW, -60)
+    const NEWEST = minutesAfter(NOW, -10)
+    async function oddItem(title: string) {
+      const item = await seedItem(db(), { state: "review", title, cycle: 2 })
+      await seedAttempt(db(), item.id, { number: 1, cycle: 2, result: "approved", branch: "cur" })
+      await seedPullRequest(db(), item.id, { number: 70, branch: "q", openedAt: OLDER })
+      return item
+    }
+    async function expectCurrent(title: string, number: number) {
+      const board = await workBoard(db(), NOW)
+      const card = board.columns.flatMap((c) => c.items).find((i) => i.title === title)
+      expect(card?.pullRequest?.number, title).toBe(number)
+      const row = (await db().select().from(workItems)).find((r) => r.title === title)
+      if (!row) throw new Error(`no item ${title}`)
+      const sql = await currentPullRequest(db() as never, toWorkItemRow(row))
+      expect(sql?.number, `${title} (SQL)`).toBe(number)
+    }
+
+    it("counts a pull request that remembers ANOTHER item's attempt of this cycle", async () => {
+      const other = await seedItem(db(), { state: "attempt", title: "owns the attempt", cycle: 2 })
+      const theirs = await seedAttempt(db(), other.id, { number: 1, cycle: 2, branch: "t" })
+      const item = await oddItem("links to another item")
+      await seedPullRequest(db(), item.id, {
+        number: 71,
+        branch: "x",
+        attemptId: theirs.id,
+        openedAt: NEWEST,
+      })
+      await expectCurrent("links to another item", 71)
+    })
+
+    it("skips a pull request that remembers an attempt that does not exist", async () => {
+      const item = await oddItem("links to nothing")
+      await seedPullRequest(db(), item.id, {
+        number: 72,
+        branch: "x",
+        attemptId: "no-such-attempt",
+        openedAt: NEWEST,
+      })
+      await expectCurrent("links to nothing", 70)
+    })
+
+    it("skips a pull request that remembers an attempt of another cycle", async () => {
+      const item = await oddItem("links to an old cycle")
+      const old = await seedAttempt(db(), item.id, { number: 2, cycle: 1, branch: "x" })
+      await seedPullRequest(db(), item.id, {
+        number: 73,
+        branch: "x",
+        attemptId: old.id,
+        openedAt: NEWEST,
+      })
+      await expectCurrent("links to an old cycle", 70)
+    })
+
+    it("skips an attempt-less pull request on a branch only another cycle reported", async () => {
+      const item = await oddItem("branch of an old cycle")
+      await seedAttempt(db(), item.id, { number: 2, cycle: 1, branch: "z" })
+      await seedPullRequest(db(), item.id, { number: 74, branch: "z", openedAt: NEWEST })
+      await expectCurrent("branch of an old cycle", 70)
+    })
+
+    it("counts an attempt-less pull request on a branch the current cycle reported", async () => {
+      const item = await oddItem("branch of this cycle")
+      await seedAttempt(db(), item.id, { number: 2, cycle: 1, branch: "s" })
+      await seedAttempt(db(), item.id, { number: 3, cycle: 2, branch: "s" })
+      await seedPullRequest(db(), item.id, { number: 75, branch: "s", openedAt: NEWEST })
+      await expectCurrent("branch of this cycle", 75)
+    })
+
+    it("counts an attempt-less pull request on a branch no attempt reported", async () => {
+      const item = await oddItem("branch nobody reported")
+      await seedPullRequest(db(), item.id, { number: 76, branch: "n", openedAt: NEWEST })
+      await expectCurrent("branch nobody reported", 76)
+    })
+
+    it("does not match a branch against an attempt with no branch", async () => {
+      const item = await oddItem("attempt without a branch")
+      await seedAttempt(db(), item.id, { number: 2, cycle: 1, branch: null })
+      await seedPullRequest(db(), item.id, { number: 77, branch: "w", openedAt: NEWEST })
+      await expectCurrent("attempt without a branch", 77)
     })
   })
 
@@ -583,6 +649,13 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
         case 3: {
           const item = await seedItem(db(), { state: "stopped", now: at })
           await seedSignal(item.id, "a signal")
+          // Merged today: the resolved-today read looks at every such pull request.
+          await seedPullRequest(db(), item.id, {
+            number: 200 + i,
+            branch: `m-${i}`,
+            state: "merged",
+            mergedAt: at,
+          })
           break
         }
         case 4: {
@@ -607,7 +680,11 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
     queries.reset()
     await factoryStatus(db(), NOW)
     const status = queries.count()
-    return { board, status }
+    const items = await allItems()
+    queries.reset()
+    await workItemSummaries(db(), items, NOW)
+    const list = queries.count()
+    return { board, status, list }
   }
 
   describe("the number of queries", () => {
@@ -617,12 +694,14 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
       expect(few.board).toBeGreaterThan(0)
       expect(many.board).toBe(few.board)
       expect(many.status).toBe(few.status)
+      expect(many.list).toBe(few.list)
     })
 
     it("stays under a small ceiling", async () => {
       const many = await countsFor(30)
       expect(many.board).toBeLessThanOrEqual(20)
       expect(many.status).toBeLessThanOrEqual(32)
+      expect(many.list).toBeLessThanOrEqual(12)
     })
   })
 })

@@ -565,12 +565,6 @@ interface BoardData {
   attemptsById: Map<string, LoadedAttempt>
 }
 
-const pushTo = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
-  const list = map.get(key)
-  if (list) list.push(value)
-  else map.set(key, [value])
-}
-
 /**
  * One query per table for all of `items` (7 in all), then everything is grouped by item in memory.
  * This replaces `loadFacts`, `currentPullRequest` and the per-item reads of `readItem`, which cost
@@ -1473,18 +1467,17 @@ export async function attemptViewOf(db: Database, row: AttemptRow): Promise<Atte
 
 /**
  * The summaries (card, attention, attempt counts, pull request) of these items, in their order,
- * from one snapshot: the same `readItem` the board uses, so a list and the board never disagree.
+ * from one snapshot: the same `readItems` the board uses, so a list and the board never disagree.
  */
 export async function workItemSummaries(
   db: Database,
   items: readonly WorkItemRow[],
   now: Date,
 ): Promise<WorkItemSummaryData[]> {
-  return db.transaction(async (tx) => {
-    const out: WorkItemSummaryData[] = []
-    for (const item of items) out.push((await readItem(tx, item, now)).summary)
-    return out
-  }, READ_ONLY)
+  return db.transaction(
+    async (tx) => (await readItems(tx, items, now)).map((r) => r.summary),
+    READ_ONLY,
+  )
 }
 
 export type { BoardColumnKey }

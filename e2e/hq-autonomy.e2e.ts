@@ -25,8 +25,9 @@ const run = promisify(execFile)
 //
 // Each run uses a repo of its own (`e2e/ready-<time>`), so earlier runs never change what it sees,
 // and hq keeps at most five repos with readiness results: after five runs, `pnpm wt reset-db`.
-// The journey leaves hq as it found it: its items are stopped, the policy it found is saved again
-// when the run moved it, and agents are never paused. This file is not in `e2e:hq`: run it by name,
+// The journey leaves hq as it found it: its items are stopped, agents are running (it pauses and
+// resumes them once, and resumes them in the cleanup if it failed in between), and the policy it
+// found is saved again when the run moved it. This file is not in `e2e:hq`: run it by name,
 // `pnpm exec e2e run e2e/hq-autonomy.e2e.ts --target hq`.
 
 const SHA = "e2e0a12".padEnd(40, "0")
@@ -67,7 +68,7 @@ type PolicyReply = {
   pause: { paused: boolean }
 }
 
-test("a founder reads readiness, attests a check, asks for a probe and a setup, reads the merge gate note and saves a policy edit", async ({
+test("a founder reads seeded readiness, attests a check, asks for a probe and a setup, reads the merge gate note, pauses and resumes agents and saves a class at Open PR with its change log row", async ({
   app,
   browser,
   screen,
@@ -123,6 +124,7 @@ test("a founder reads readiness, attests a check, asks for a probe and a setup, 
   expect(board.dispatch).toBe("label")
 
   let journeyError: { error: unknown } | null = null
+  let pausedByThisRun = false
   const cleanup: string[] = []
   try {
     // One item of this run's repo in review, with an open pull request: what the gate note is about.
@@ -297,14 +299,30 @@ test("a founder reads readiness, attests a check, asks for a probe and a setup, 
     await expect(panel).toContainText("Nothing merges on its own")
     await expect(panel).not.toContainText("will merge")
 
-    // A policy edit: the Runner, one class at Open PR. Save waits for hq to look at the edit.
+    // The Runner: the kill switch (a founder's own pause and resume, in the browser), then a policy
+    // edit: one class at Open PR. Save waits for hq to look at the edit.
     await screen.getByRole("link", "Runner & policy").tap()
     await expect(screen.getByRole("heading", "Runner and policy")).toBeVisible()
+    pausedByThisRun = true
+    await screen.getByRole("button", "Pause all agents").tap()
+    await screen.getByRole("button", "Pause now").tap()
+    await expect(screen.getByRole("button", "Resume agents")).toBeVisible()
+    await screen.getByRole("button", "Resume agents").tap()
+    await expect(screen.getByRole("button", "Pause all agents")).toBeVisible()
+    pausedByThisRun = false
+
     await screen.getByRole("group", "Level for Sentry error").getByRole("button", "Open PR").tap()
     const save = screen.getByRole("button", "Save changes")
     await expect(save).toBeEnabled()
     await save.tap()
-    await expect(screen.getByText(/^Saved as version \d+\.$/)).toBeVisible()
+    const saved = await screen.getByText(/^Saved as version \d+\.$/).textContent()
+    const version = /(\d+)/.exec(saved ?? "")?.[1]
+    if (!version) throw new Error(`no version in "${saved}"`)
+    // The change log names that version and the change, before and after.
+    const logged = screen
+      .getByRole("listitem")
+      .filter({ hasText: new RegExp(`Version ${version}(?!\\d)`) })
+    await expect(logged).toContainText("autonomy.sentry: observe -> open_pr")
   } catch (error) {
     journeyError = { error }
   }
@@ -323,6 +341,10 @@ test("a founder reads readiness, attests a check, asks for a probe and a setup, 
     cleanup.push(`stopping this run's items: ${error instanceof Error ? error.message : error}`)
   }
   try {
+    // A journey that failed between its pause and its resume must not leave hq paused.
+    if (pausedByThisRun && (await api<PolicyReply>("GET", "/v1/autonomy/policy")).pause.paused) {
+      await api("POST", "/v1/autonomy/resume")
+    }
     const now = await api<PolicyReply>("GET", "/v1/autonomy/policy")
     if (canonical(now.policy) !== canonical(before.policy)) {
       await api("POST", "/v1/autonomy/policy", {

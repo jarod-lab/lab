@@ -146,7 +146,11 @@ export function CheckRow({
           stops finding it missing
         </p>
       ) : null}
-      {canAttest ? <AttestControl busy={busy} onAttest={onAttest} /> : null}
+      {canAttest ? (
+        <div className="flex min-w-0 flex-wrap">
+          <AttestControl busy={busy} onAttest={onAttest} />
+        </div>
+      ) : null}
       {error ? (
         <p role="alert" className="m-0 text-xs text-destructive wrap-anywhere">
           {error}

@@ -88,7 +88,11 @@ const perClass = <T extends z.ZodType>(value: T) =>
     Object.fromEntries(SIGNAL_CLASSES.map((c) => [c, value])) as Record<SignalClass, T>,
   )
 const enforcement = z.enum(["enforced", "recorded"])
-const change = z.strictObject({ path: z.string(), before: z.unknown(), after: z.unknown() })
+const change = z.strictObject({
+  path: z.string(),
+  before: z.unknown().optional(),
+  after: z.unknown().optional(),
+})
 const unlockStrict = z.strictObject({
   level: z.enum(["observe", "open_pr", "auto_merge_tier3", "auto_merge_tier2"]),
   state: z.enum(["reached", "partial", "locked"]),
@@ -601,7 +605,12 @@ export function autonomyRoutes(env: Env) {
       if (checked.violations.length > 50) lines.push(`(+${checked.violations.length - 50} more)`)
       return bad(headline, lines.join("\n"))
     }
-    const changes = diffPolicy(a.policy as PolicyConfig, checked.policy)
+    // Over an unreadable version the baseline is the stored garbage, which has none of the keys
+    // (hq diffs against it as it is): every leaf is a change with no `before`.
+    const changes = diffPolicy(
+      broken ? ({} as PolicyConfig) : (a.policy as PolicyConfig),
+      checked.policy,
+    )
     if (changes.length === 0 && !broken) {
       return bad(
         "Nothing changed: that is the policy already saved",

@@ -129,7 +129,7 @@ export interface HqClient {
     policy: unknown
     note?: string
     replaceUnreadable?: number
-  }): Promise<{ version: number; changes: { path: string; before: unknown; after: unknown }[] }>
+  }): Promise<{ version: number; changes: { path: string; before?: unknown; after?: unknown }[] }>
   listPolicyChanges(input?: {
     cursor?: string
     limit?: number

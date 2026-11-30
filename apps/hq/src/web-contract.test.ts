@@ -25,6 +25,7 @@ import {
   refusedBodySchema,
   retryReplySchema,
   revertReplySchema,
+  savedPolicyReplySchema,
   sessionReplySchema,
   stateReplySchema,
   statusSchema,
@@ -3385,6 +3386,14 @@ describe("a stored policy that does not read: the fake answers as hq does", () =
         )
         expect(real.json.version).toBe(2)
         expect(Object.keys(faked.json).sort()).toEqual(Object.keys(real.json).sort())
+        // the client must read it: a repair diffs against the stored garbage, so a change has no `before`
+        expect(savedStrict.safeParse(real.json).success).toBe(true)
+        expect(savedPolicyReplySchema.safeParse(real.json).success).toBe(true)
+        expect(savedPolicyReplySchema.safeParse(faked.json).success).toBe(true)
+        const noBefore = (r: { json: Record<string, unknown> }) =>
+          (r.json.changes as Record<string, unknown>[]).every((c) => !("before" in c))
+        expect(noBefore(real)).toBe(true)
+        expect(noBefore(faked)).toBe(true)
       } else {
         expect(faked.json).toEqual(real.json)
       }

@@ -7,6 +7,7 @@ import { promisify } from "node:util"
 import { test } from "@e2e-dev/web"
 import { expect } from "e2e"
 
+import { pauseVerdict, SEED_PAUSE_NOTE } from "../apps/hq/scripts/e2e-pause.mjs"
 import { HQ_FOUNDER_EMAIL, HQ_FOUNDER_PASSWORD } from "./support/hq-stack"
 
 const run = promisify(execFile)
@@ -26,7 +27,8 @@ const run = promisify(execFile)
 // Each run uses a repo of its own (`e2e/ready-<time>`), so earlier runs never change what it sees,
 // and hq keeps at most five repos with readiness results: after five runs, `pnpm wt reset-db`.
 // The journey leaves hq as it found it: its items are stopped, agents are running (it pauses and
-// resumes them once, and resumes them in the cleanup if it failed in between), and the policy it
+// resumes them once with a note of its own, and the cleanup lifts only a pause carrying that note or
+// the seed's, never a founder's: that one is left in place and fails the run), and the policy it
 // found is saved again when the run moved it. This file is not in `e2e:hq`: run it by name,
 // `pnpm exec e2e run e2e/hq-autonomy.e2e.ts --target hq`.
 
@@ -65,7 +67,7 @@ type Repo = {
 type PolicyReply = {
   version: number
   policy: unknown
-  pause: { paused: boolean }
+  pause: { paused: boolean; since: string | null; note: string | null }
 }
 
 test("a founder reads seeded readiness, attests a check, asks for a probe and a setup, reads the merge gate note, pauses and resumes agents and saves a class at Open PR with its change log row", async ({
@@ -132,9 +134,10 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
   expect(board.dispatch).toBe("label")
 
   let journeyError: { error: unknown } | null = null
-  let pausedByThisRun = false
-  // The seed pauses and resumes once per database; if it died between the two, this run resumes.
-  let seeding = false
+  // A pause is a founder's kill switch: the cleanup lifts only one this run provably made (the
+  // browser's, with a note of its own, or the seed's, with the seed's note), and reports any other.
+  const startedAt = new Date()
+  const pauseNote = `e2e hq-autonomy ${repo}`
   const cleanup: string[] = []
   try {
     // One item of this run's repo in review, with an open pull request: what the gate note is about.
@@ -198,7 +201,6 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
     })
 
     // The policy, the pause and the readiness results, as the screenshots are seeded.
-    seeding = true
     const dir = await mkdtemp(join(tmpdir(), "hq-autonomy-e2e-"))
     try {
       const cookieFile = join(dir, "cookie")
@@ -213,7 +215,6 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-    seeding = false
 
     const seeded = await readRepo()
     const checks = seeded.groups.flatMap((g) => g.checks)
@@ -315,13 +316,12 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
     // edit: one class at Open PR. Save waits for hq to look at the edit.
     await screen.getByRole("link", "Runner & policy").tap()
     await expect(screen.getByRole("heading", "Runner and policy")).toBeVisible()
-    pausedByThisRun = true
     await screen.getByRole("button", "Pause all agents").tap()
+    await screen.getByLabel("Note (optional)").fill(pauseNote)
     await screen.getByRole("button", "Pause now").tap()
     await expect(screen.getByRole("button", "Resume agents")).toBeVisible()
     await screen.getByRole("button", "Resume agents").tap()
     await expect(screen.getByRole("button", "Pause all agents")).toBeVisible()
-    pausedByThisRun = false
 
     await screen.getByRole("group", "Level for Sentry error").getByRole("button", "Open PR").tap()
     const save = screen.getByRole("button", "Save changes")
@@ -353,13 +353,13 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
     cleanup.push(`stopping this run's items: ${error instanceof Error ? error.message : error}`)
   }
   try {
-    // A journey that failed between its pause and its resume must not leave hq paused.
-    if (
-      (pausedByThisRun || seeding) &&
-      (await api<PolicyReply>("GET", "/v1/autonomy/policy")).pause.paused
-    ) {
-      await api("POST", "/v1/autonomy/resume")
-    }
+    // Resume only a pause this run provably made; anything else is left in place and fails the run.
+    const verdict = pauseVerdict((await api<PolicyReply>("GET", "/v1/autonomy/policy")).pause, {
+      notes: [SEED_PAUSE_NOTE, pauseNote],
+      notBefore: startedAt,
+    })
+    if (verdict.action === "resume") await api("POST", "/v1/autonomy/resume")
+    if (verdict.action === "report") cleanup.push(verdict.message)
     const now = await api<PolicyReply>("GET", "/v1/autonomy/policy")
     if (canonical(now.policy) !== canonical(before.policy)) {
       await api("POST", "/v1/autonomy/policy", {
@@ -368,8 +368,6 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
         note: "e2e: the policy this run found",
       })
     }
-    const paused = await api<PolicyReply>("GET", "/v1/autonomy/policy")
-    if (paused.pause.paused) cleanup.push("agents are paused after the run")
   } catch (error) {
     cleanup.push(`restoring the policy: ${error instanceof Error ? error.message : error}`)
   }

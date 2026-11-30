@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto"
 
-import type { CheckMethod } from "./constants"
 import type { SpecStep } from "./spec-body"
 
 /** Integer 0..100 toward the target, clamped; null without a current value or a distance to cover. */
@@ -14,16 +13,7 @@ export function goalProgress(m: {
   return Math.min(100, Math.max(0, Math.round(pct)))
 }
 
-export function checkMethodLabel(method: CheckMethod, detail?: string): string {
-  switch (method) {
-    case "metric":
-      return detail ? `verifier · goal metric · ${detail}` : "verifier · goal metric"
-    case "manual":
-      return "founder check"
-    default:
-      return method
-  }
-}
+export { checkMethodLabel } from "./labels"
 
 /** A stable uuid-shaped ref (8-4-4-4-12) for the work item a spec step becomes. */
 export function stepItemRef(specId: string, stepKey: string): string {
@@ -32,10 +22,20 @@ export function stepItemRef(specId: string, stepKey: string): string {
 }
 
 const BODY_MAX = 300
-const TITLE_MAX = 60
+export const TITLE_MAX = 60
+
+/** At most `max` UTF-16 units, cut between code points so an emoji is never split. */
+function firstChars(text: string, max: number): string {
+  let out = ""
+  for (const point of text) {
+    if (out.length + point.length > max) break
+    out += point
+  }
+  return out
+}
 
 function cut(s: string, max: number): string {
-  return s.length <= max ? s : `${s.slice(0, max - 1)}…`
+  return s.length <= max ? s : `${firstChars(s, max - 1)}…`
 }
 
 /** The text of a work item made from a spec step; at most 300 characters. */

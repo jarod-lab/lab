@@ -9,7 +9,7 @@ import {
   type RiskTier,
   type StepRole,
 } from "./constants"
-import { checkMethodLabel } from "./progress"
+import { checkMethodLabel } from "./labels"
 
 export interface SpecCheck {
   key: string
@@ -36,13 +36,19 @@ const key = z
   .string()
   .max(40)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+// The rule createManualItem applies to a title or body (data/work-items.ts), copied: no NUL, no lone
+// surrogate, not blank. A step's text becomes an item title, so a spec must not hold what it refuses.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+const storable = (s: string) =>
+  s.trim().length > 0 && !s.includes("\u0000") && !LONE_SURROGATE.test(s)
+
 // One line: the rendered layout is line based.
 const line = (max: number) =>
   z
     .string()
-    .min(1)
     .max(max)
     .regex(/^[^\r\n]+$/)
+    .refine(storable, "must be text that can be stored")
 
 const checkSchema = z
   .object({
@@ -52,6 +58,11 @@ const checkSchema = z
     detail: line(SPEC_LIMITS.line).optional(),
   })
   .strict()
+  // Only a metric check shows its detail in the rendered text, so no other method may carry one.
+  .refine(
+    (c) => c.detail === undefined || c.method === "metric",
+    "only a metric check has a detail",
+  )
 const stepSchema = z
   .object({
     key,
@@ -65,7 +76,11 @@ const unique = (items: { key: string }[]) => new Set(items.map((i) => i.key)).si
 
 export const specFieldsSchema: z.ZodType<SpecFields> = z
   .object({
-    outcome: z.string().min(1).max(SPEC_LIMITS.outcome),
+    outcome: z
+      .string()
+      .max(SPEC_LIMITS.outcome)
+      .refine((s) => !s.includes("\r") && !s.includes("\n\n"), "no blank lines in the outcome")
+      .refine(storable, "must be text that can be stored"),
     outOfScope: z.array(line(SPEC_LIMITS.line)).max(SPEC_LIMITS.outOfScope),
     riskTier: z.union([z.literal(1), z.literal(2), z.literal(3)]),
     riskNote: line(SPEC_LIMITS.note),

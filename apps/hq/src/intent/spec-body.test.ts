@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+
 import { describe, expect, it } from "vitest"
 
 import { TIER_IDS } from "../policy/constants"
@@ -132,5 +134,72 @@ describe("risk tiers", () => {
       2: "Tier 2 · Core journeys",
       3: "Tier 3 · Everything else",
     })
+  })
+})
+
+describe("what the founder approves is what is stored", () => {
+  const parses = (f: SpecFields) => parseSpecBody(specBodyOf(f)).ok
+  const step = (key: string, text = "t") => ({ key, text, role: "builder" as const })
+  const check = (key: string) => ({ key, text: "t", method: "e2e" as const })
+
+  it("refuses a detail on any check that is not a metric check", () => {
+    const e2e = { key: "a", text: "t", method: "e2e" as const, detail: "hidden" }
+    expect(parses({ ...mock, checks: [e2e] })).toBe(false)
+    expect(parses({ ...mock, checks: [{ ...e2e, method: "manual" }] })).toBe(false)
+    expect(parses({ ...mock, checks: [{ ...e2e, method: "metric" }] })).toBe(true)
+  })
+
+  it("refuses whitespace-only, NUL and lone surrogates in every line and the outcome", () => {
+    for (const bad of ["   ", "a\u0000b", "a\ud83dz", "a\ude00z"]) {
+      expect(parses({ ...mock, steps: [step("a", bad)] }), JSON.stringify(bad)).toBe(false)
+      expect(parses({ ...mock, riskNote: bad }), JSON.stringify(bad)).toBe(false)
+      expect(parses({ ...mock, outOfScope: [bad] }), JSON.stringify(bad)).toBe(false)
+      expect(parses({ ...mock, outcome: bad }), JSON.stringify(bad)).toBe(false)
+    }
+    expect(parses({ ...mock, steps: [step("a", "ship it 😀")] })).toBe(true)
+  })
+
+  it("refuses a carriage return or a blank line in the outcome, but allows one line break", () => {
+    expect(parses({ ...mock, outcome: "a\n\nRisk tier: Tier 3 · Everything else. Safe." })).toBe(
+      false,
+    )
+    expect(parses({ ...mock, outcome: "a\rb" })).toBe(false)
+    expect(parses({ ...mock, outcome: "a\nb" })).toBe(true)
+  })
+
+  it("refuses duplicate check keys", () => {
+    expect(parses({ ...mock, checks: [check("a"), check("a")] })).toBe(false)
+    expect(parses({ ...mock, checks: [check("a"), check("b")] })).toBe(true)
+  })
+
+  it("pins the size limits", () => {
+    const n = (count: number, f: (i: number) => string) =>
+      Array.from({ length: count }, (_, i) => f(i))
+    expect(parses({ ...mock, checks: n(12, (i) => `c-${i}`).map(check) })).toBe(true)
+    expect(parses({ ...mock, checks: n(13, (i) => `c-${i}`).map(check) })).toBe(false)
+    expect(parses({ ...mock, outOfScope: n(10, () => "x") })).toBe(true)
+    expect(parses({ ...mock, outOfScope: n(11, () => "x") })).toBe(false)
+    expect(parses({ ...mock, outcome: "o".repeat(2000) })).toBe(true)
+    expect(parses({ ...mock, outcome: "o".repeat(2001) })).toBe(false)
+    expect(parses({ ...mock, steps: [step("a", "l".repeat(200))] })).toBe(true)
+    expect(parses({ ...mock, steps: [step("a", "l".repeat(201))] })).toBe(false)
+    expect(parses({ ...mock, riskNote: "n".repeat(300) })).toBe(true)
+    expect(parses({ ...mock, riskNote: "n".repeat(301) })).toBe(false)
+    expect(parses({ ...mock, steps: [step("k".repeat(40))] })).toBe(true)
+    expect(parses({ ...mock, steps: [step("k".repeat(41))] })).toBe(false)
+  })
+
+  it("spec-body.ts reaches no node: module (the web imports it)", () => {
+    const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8")
+    const seen = new Set<string>()
+    const walk = (f: string) => {
+      if (seen.has(f)) return
+      seen.add(f)
+      const src = read(f)
+      expect(src, f).not.toMatch(/from\s+["']node:/)
+      for (const m of src.matchAll(/from\s+["'](\.[^"']+)["']/g)) walk(`${m[1]}.ts`)
+    }
+    walk("./spec-body.ts")
+    expect(seen.has("./progress.ts")).toBe(false)
   })
 })

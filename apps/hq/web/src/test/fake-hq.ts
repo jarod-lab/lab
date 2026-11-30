@@ -65,6 +65,12 @@ export interface FakeHqState {
    * hq's strict shape would refuse, or that disagrees with the status, is a FakeHqError.
    */
   autonomy: AutonomyPolicyView
+  /**
+   * A stored policy version that does not read: `get_autonomy_policy` fails closed with hq's 500
+   * naming it, the pause still works from the status, and only a save that names that version twice
+   * (`baseVersion` and `replaceUnreadable`) replaces it. A successful repair clears it.
+   */
+  autonomyUnreadable: { version: number } | null
   /** What `get_readiness` answers; an attestation, a probe request and a setup change it. */
   readiness: ReadinessView
   /** `list_policy_changes`, newest first. */
@@ -278,6 +284,7 @@ export function createFakeHq(initial: Partial<FakeHqState> = {}): FakeHq {
     workBoard,
     workItems,
     autonomy,
+    autonomyUnreadable: null,
     readiness: readinessFixture(),
     policyChanges: [],
     audit: [],

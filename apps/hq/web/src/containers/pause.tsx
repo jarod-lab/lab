@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 
+import type { HqClient } from "../api/client"
 import { hqKeys } from "../api/query-keys"
 import { AutopilotPill } from "../components/autopilot-pill"
 import { PauseControl } from "../components/pause-control"
@@ -8,16 +9,26 @@ import { useOneWrite } from "../lib/use-one-write"
 
 const KEY = "pause"
 
+/** How long the autonomy policy is fresh: the header and the screen under it share one read, not two. */
+const AUTONOMY_FRESH_MS = 5_000
+
+/** The one definition of the autonomy-policy read, so every screen that shows it asks the same way. */
+export function autonomyPolicyOptions(client: HqClient) {
+  return {
+    queryKey: hqKeys.autonomyPolicy(),
+    queryFn: () => client.getAutonomyPolicy(),
+    staleTime: AUTONOMY_FRESH_MS,
+  }
+}
+
 /** The two reads the header's autonomy parts share: the policy (hq's autopilot and pause detail) and the status. */
 function useAutonomyReads() {
   const { client } = useHq()
-  const policy = useQuery({
-    queryKey: hqKeys.autonomyPolicy(),
-    queryFn: () => client.getAutonomyPolicy(),
-  })
+  const policy = useQuery(autonomyPolicyOptions(client))
   const status = useQuery({
     queryKey: hqKeys.factoryStatus(),
     queryFn: () => client.getFactoryStatus(),
+    staleTime: AUTONOMY_FRESH_MS,
   })
   return { policy, status }
 }

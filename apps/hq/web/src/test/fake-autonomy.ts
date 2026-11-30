@@ -88,7 +88,11 @@ const perClass = <T extends z.ZodType>(value: T) =>
     Object.fromEntries(SIGNAL_CLASSES.map((c) => [c, value])) as Record<SignalClass, T>,
   )
 const enforcement = z.enum(["enforced", "recorded"])
-const change = z.strictObject({ path: z.string(), before: z.unknown(), after: z.unknown() })
+const change = z.strictObject({
+  path: z.string(),
+  before: z.unknown().optional(),
+  after: z.unknown().optional(),
+})
 const unlockStrict = z.strictObject({
   level: z.enum(["observe", "open_pr", "auto_merge_tier3", "auto_merge_tier2"]),
   state: z.enum(["reached", "partial", "locked"]),
@@ -487,6 +491,17 @@ export function autonomyRoutes(env: Env) {
     const parsed = inputs.repoQuery.safeParse({ repo: search.get("repo") ?? undefined })
     if (!parsed.success) return invalid(parsed.error)
     strict(true)
+    // A stored version that does not read: hq fails closed with a 500 that names the version.
+    const broken = state.autonomyUnreadable
+    if (broken) {
+      return appError(
+        500,
+        "INTERNAL",
+        `The stored policy is unreadable: version ${broken.version} does not match the policy shape`,
+        "A founder has to repair the stored policy; agents are refused until it reads again. " +
+          `Save a repaired policy with baseVersion and replaceUnreadable both ${broken.version}.`,
+      )
+    }
     const repo = parsed.data.repo
     if (repo === undefined) return json(200, state.autonomy)
     // Asked for one repo: its own unlocks (null with no result), and what follows from them.
@@ -527,16 +542,37 @@ export function autonomyRoutes(env: Env) {
     const input = parsed.data
     const a = state.autonomy
     const note = trimmedNote(input.note)
+    const broken = state.autonomyUnreadable
+    // The version a save is made over: the stored one, readable or not.
+    const stored = broken ? broken.version : a.version
     const stale = () =>
       appError(
         409,
         "CONFLICT",
         "The policy changed since you loaded it",
-        `It is at version ${a.version} now. Reload it and apply your change to that.`,
+        `It is at version ${stored} now. Reload it and apply your change to that.`,
       )
-    if (input.baseVersion !== a.version) return stale()
-    // The fake's stored policy always reads: replacing an unreadable one is never right.
-    if (input.replaceUnreadable !== undefined) return stale()
+    if (input.baseVersion !== stored) return stale()
+    // Replacing an unreadable version names that very version; naming any other is a stale picture.
+    if (
+      input.replaceUnreadable !== undefined &&
+      input.replaceUnreadable !== (broken?.version ?? null)
+    ) {
+      return stale()
+    }
+    if (broken && input.replaceUnreadable === undefined) {
+      const headline = "Policy refused: policy_unreadable"
+      audit({
+        kind: "policy_refused",
+        actorType: "founder",
+        actorId: cap(state.user.id, 200),
+        subject: null,
+        reason: "policy_unreadable",
+        message: headline,
+        detail: { violations: [], total: 0 },
+      })
+      return bad(headline, "The stored policy has to be repaired before it can be saved over.")
+    }
     const checked = validatePolicy(input.policy, {
       decisions: decisions(),
       unlocks: a.unlocks as UnlockRow[] | null,
@@ -569,14 +605,20 @@ export function autonomyRoutes(env: Env) {
       if (checked.violations.length > 50) lines.push(`(+${checked.violations.length - 50} more)`)
       return bad(headline, lines.join("\n"))
     }
-    const changes = diffPolicy(a.policy as PolicyConfig, checked.policy)
-    if (changes.length === 0) {
+    // Over an unreadable version the baseline is the stored garbage, which has none of the keys
+    // (hq diffs against it as it is): every leaf is a change with no `before`.
+    const changes = diffPolicy(
+      broken ? ({} as PolicyConfig) : (a.policy as PolicyConfig),
+      checked.policy,
+    )
+    if (changes.length === 0 && !broken) {
       return bad(
         "Nothing changed: that is the policy already saved",
         `Version ${a.version} holds exactly this.`,
       )
     }
-    const version = a.version + 1
+    const version = Math.max(stored + 1, 1)
+    state.autonomyUnreadable = null
     a.version = version
     a.policy = checked.policy
     a.updatedAt = nowIso()
@@ -597,6 +639,7 @@ export function autonomyRoutes(env: Env) {
         decisionsHash: a.decisionsHash,
         paths: changes.slice(0, 50).map((c) => c.path),
         total: changes.length,
+        ...(broken ? { replacedUnreadable: broken.version } : {}),
       },
     })
     return json(200, { version, changes })

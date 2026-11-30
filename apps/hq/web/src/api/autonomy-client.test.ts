@@ -433,3 +433,33 @@ describe("the autonomy methods of the hq client", () => {
     })
   })
 })
+
+describe("a change with no `before`", () => {
+  it("is a change, not a server error: hq's JSON drops an undefined, as it does for a repair over an unreadable policy", async () => {
+    const { savedPolicyReplySchema, policyChangeEntrySchema } = await import("./schemas")
+    const reply = { version: 3, changes: [{ path: "attempts.perDay", after: 30 }] }
+    expect(savedPolicyReplySchema.safeParse(reply).success).toBe(true)
+    expect(
+      policyChangeEntrySchema.safeParse({
+        version: 3,
+        at: "2026-11-17T08:00:00.000Z",
+        by: "founder-1",
+        note: null,
+        changes: reply.changes,
+      }).success,
+    ).toBe(true)
+  })
+
+  it("the client reads a repair's 200 whose changes carry no `before`", async () => {
+    const { hq, client } = setup({ autonomyUnreadable: { version: 7 } })
+    const saved = await client.updateAutonomyPolicy({
+      baseVersion: 7,
+      replaceUnreadable: 7,
+      policy: structuredClone((await import("../../../src/policy/defaults")).DEFAULT_POLICY),
+    })
+    expect(saved.version).toBe(8)
+    expect(saved.changes.length).toBeGreaterThan(0)
+    expect(saved.changes.every((c) => !("before" in c))).toBe(true)
+    expect(hq.state.autonomyUnreadable).toBeNull()
+  })
+})

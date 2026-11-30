@@ -25,6 +25,7 @@ import {
   refusedBodySchema,
   retryReplySchema,
   revertReplySchema,
+  savedPolicyReplySchema,
   sessionReplySchema,
   stateReplySchema,
   statusSchema,
@@ -69,8 +70,10 @@ import {
   workItemsFixture,
 } from "../web/src/test/fixtures"
 import { createHqHarness } from "./app.test.helpers"
+import { insertPolicyVersion } from "./data/policy"
 import { resetWork, seedItem } from "./data/work.test.helpers"
 import { proposals, runs, spend } from "./db/schema"
+import { DEFAULT_POLICY } from "./policy/defaults"
 import { createLazyHq } from "./lazy-hq"
 
 const BASE = "http://localhost:3100"
@@ -3296,5 +3299,119 @@ describe("the autonomy and readiness fixtures are what a fresh hq returns", () =
         factoryStatus: factoryStatusFixture({ autonomy: { paused: false } }),
       }),
     ).toThrow(FakeHqError)
+  })
+})
+
+describe("a stored policy that does not read: the fake answers as hq does", () => {
+  let hq: Awaited<ReturnType<typeof createHqHarness>>
+  let cookie = ""
+  beforeAll(async () => {
+    hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    const founder = await hq.signUp("founder@example.com")
+    cookie = founder.cookie
+    // version 1 is stored and is not a policy: the shape does not match
+    await hq.db.transaction((tx) =>
+      insertPolicyVersion(tx, {
+        version: 1,
+        config: {} as never,
+        createdAt: new Date("2026-11-17T11:00:00Z"),
+        createdBy: founder.userId,
+        note: null,
+      }),
+    )
+  })
+  afterAll(async () => {
+    await hq.close()
+  })
+
+  const ask = async (send: typeof fetch, method: "GET" | "POST", path: string, body?: unknown) => {
+    const res = await send(`${BASE}${path}`, {
+      method,
+      headers: body === undefined ? {} : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> }
+  }
+
+  it("the read fails closed with hq's 500 naming the version; the status still carries the pause", async () => {
+    const fake = createFakeHq({ autonomyUnreadable: { version: 1 } })
+    const real = await ask(harnessFetch(hq.app, cookie), "GET", "/v1/autonomy/policy")
+    const faked = await ask(fake.fetch, "GET", "/v1/autonomy/policy")
+    expect(real.status).toBe(500)
+    expect(faked.status).toBe(500)
+    expect(faked.json).toEqual(real.json)
+    expect(JSON.stringify(real.json)).toContain(
+      "The stored policy is unreadable: version 1 does not match",
+    )
+    const err = errorFromReply(500, new Headers(), real.json)
+    expect(err.kind).toBe("server")
+    const status = await ask(harnessFetch(hq.app, cookie), "GET", "/v1/factory/status")
+    expect(status.status).toBe(200)
+    expect((status.json as { autonomy: { paused: boolean } }).autonomy.paused).toBe(false)
+  })
+
+  it("a save needs both fields to name the stored version; the refusals read the same, the repair is one 200", async () => {
+    const fake = createFakeHq({ autonomyUnreadable: { version: 1 } })
+    const policy = structuredClone(DEFAULT_POLICY)
+    const steps: { body: Record<string, unknown>; status: number }[] = [
+      // no opt-in: refused, and the refusal says the stored policy has to be repaired
+      { body: { baseVersion: 1, policy }, status: 400 },
+      // a stale picture of the version, either field
+      { body: { baseVersion: 0, replaceUnreadable: 1, policy }, status: 409 },
+      { body: { baseVersion: 1, replaceUnreadable: 2, policy }, status: 409 },
+      { body: { baseVersion: 2, replaceUnreadable: 2, policy }, status: 409 },
+      // the opt-in does not skip validation
+      {
+        body: {
+          baseVersion: 1,
+          replaceUnreadable: 1,
+          policy: {
+            ...structuredClone(policy),
+            autonomy: { ...policy.autonomy, sentry: "auto_merge" },
+          },
+        },
+        status: 400,
+      },
+      // the repair
+      { body: { baseVersion: 1, replaceUnreadable: 1, policy, note: "repair" }, status: 200 },
+    ]
+    for (const step of steps) {
+      const real = await ask(harnessFetch(hq.app, cookie), "POST", "/v1/autonomy/policy", step.body)
+      const faked = await ask(fake.fetch, "POST", "/v1/autonomy/policy", step.body)
+      expect(real.status, JSON.stringify(step.body)).toBe(step.status)
+      expect(faked.status, JSON.stringify(step.body)).toBe(step.status)
+      if (step.status === 200) {
+        expect((faked.json as { version: number }).version).toBe(
+          (real.json as { version: number }).version,
+        )
+        expect(real.json.version).toBe(2)
+        expect(Object.keys(faked.json).sort()).toEqual(Object.keys(real.json).sort())
+        // the client must read it: a repair diffs against the stored garbage, so a change has no `before`
+        expect(savedStrict.safeParse(real.json).success).toBe(true)
+        expect(savedPolicyReplySchema.safeParse(real.json).success).toBe(true)
+        expect(savedPolicyReplySchema.safeParse(faked.json).success).toBe(true)
+        const noBefore = (r: { json: Record<string, unknown> }) =>
+          (r.json.changes as Record<string, unknown>[]).every((c) => !("before" in c))
+        // `every` is true of an empty list: the repair must report changes, and the same leaves on both
+        const changePaths = (r: { json: Record<string, unknown> }) =>
+          (r.json.changes as { path: string }[]).map((c) => c.path).sort()
+        expect(changePaths(real).length).toBeGreaterThan(0)
+        expect(changePaths(faked)).toEqual(changePaths(real))
+        expect(noBefore(real)).toBe(true)
+        expect(noBefore(faked)).toBe(true)
+      } else {
+        expect(faked.json).toEqual(real.json)
+      }
+    }
+    // afterwards both read again, at version 2, as the defaults
+    const real = await ask(harnessFetch(hq.app, cookie), "GET", "/v1/autonomy/policy")
+    const faked = await ask(fake.fetch, "GET", "/v1/autonomy/policy")
+    expect(real.status).toBe(200)
+    expect(faked.status).toBe(200)
+    expect(real.json.version).toBe(2)
+    expect(faked.json.version).toBe(2)
+    expect(real.json.policy).toEqual(DEFAULT_POLICY)
+    expect(faked.json.policy).toEqual(DEFAULT_POLICY)
+    expect(fake.state.autonomyUnreadable).toBeNull()
   })
 })

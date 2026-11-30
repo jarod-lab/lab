@@ -343,7 +343,15 @@ export const validationReplySchema = z.object({
   violations: z.array(violationSchema),
 })
 
-const policyChangeSchema = z.object({ path: z.string(), before: z.unknown(), after: z.unknown() })
+// `before` is missing when the leaf did not exist before (a repair over an unreadable stored policy
+// diffs against what is stored, which has none of the keys): JSON drops an undefined, so the key may
+// be absent and is still a change. (Found on the live screen: a required `before` read hq's 200 as a
+// server error after the repair had saved.)
+const policyChangeSchema = z.object({
+  path: z.string(),
+  before: z.unknown().optional(),
+  after: z.unknown().optional(),
+})
 export const savedPolicyReplySchema = z.object({
   version: z.number().int(),
   changes: z.array(policyChangeSchema),

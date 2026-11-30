@@ -3,6 +3,7 @@ import { Input } from "@lab/ui/components/ui/input"
 import { Label } from "@lab/ui/components/ui/label"
 import { useId, useState } from "react"
 
+import { whenText } from "../lib/relative-time"
 import { ConfirmInline } from "./confirm-inline"
 
 export interface PauseControlProps {
@@ -24,20 +25,6 @@ export interface PauseControlProps {
 export const PAUSE_EXPLANATION =
   "Stops new attempts and the next station of a running one. A station already running finishes. Resume from Runner and policy."
 const NOTE_MAX = 500
-
-const MINUTE = 60_000
-const HOUR = 60 * MINUTE
-const DAY = 24 * HOUR
-
-/** `5m ago` against hq's clock; with no clock, the time itself in a fixed zone. */
-function whenText(since: string, now: string | null | undefined): string {
-  if (!now) return `${since.slice(0, 16).replace("T", " ")} UTC`
-  const ms = Math.max(0, Date.parse(now) - Date.parse(since))
-  if (ms < MINUTE) return "just now"
-  if (ms < HOUR) return `${Math.floor(ms / MINUTE)}m ago`
-  if (ms < DAY) return `${Math.floor(ms / HOUR)}h ago`
-  return `${Math.floor(ms / DAY)}d ago`
-}
 
 /**
  * The kill switch. Running: a coral `Pause all agents` that asks first (the first click sends

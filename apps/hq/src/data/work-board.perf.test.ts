@@ -21,6 +21,7 @@ import {
   spend,
   verificationWindows,
   type WorkEventKind,
+  workItems,
 } from "../db/schema"
 import { createHqTestDb } from "../testing"
 import type { VerifierKind, WorkState } from "../work/machine"
@@ -34,6 +35,7 @@ import {
   seedItem,
   seedPullRequest,
 } from "./work.test.helpers"
+import { currentPullRequest, toWorkItemRow } from "./work-items"
 import { workBoard } from "./work-board"
 import { appendEvent } from "./work-events"
 
@@ -260,7 +262,7 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
 
     // plan with a contract and a requested attempt
     const plan = await mk("plan", "plan with a contract", { attemptLimit: 3 })
-    await seedContract(plan.id, [{ kind: "ci_green" }, { kind: "signal_recurrence" }])
+    await seedContract(plan.id, [{ kind: "ci" }, { kind: "signal_recurrence" }])
     await seedAttempt(db(), plan.id, { number: 1, kind: "fix", status: "requested", result: null })
 
     // attempt: a fresh running one, a stale one (stuck), an exhausted budget
@@ -380,11 +382,24 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
       openedAt: minutesAfter(NOW, -5 * HOUR),
     })
 
+    // an item that is NOT on the board (stopped yesterday) whose pull request merged today: it is
+    // loaded only for `resolvedToday`
+    const offBoard = await mk("stopped", "off the board, merged today", {
+      now: minutesAfter(NOW, -13 * HOUR),
+    })
+    await seedAttempt(db(), offBoard.id, { number: 1, branch: "factory/off" })
+    await seedPullRequest(db(), offBoard.id, {
+      number: 32,
+      branch: "factory/off",
+      state: "merged",
+      mergedAt: minutesAfter(NOW, -HOUR),
+    })
+
     // verify: window ended with a failing contract, window ended with none, window still running
     const ended = await mk("verify", "window ended", { now: minutesAfter(NOW, -26 * HOUR + 1) })
     await forceState(db(), ended.id, "verify", minutesAfter(NOW, -3 * HOUR))
     await seedContract(ended.id, [
-      { kind: "ci_green", status: "passing" },
+      { kind: "ci", status: "passing" },
       { kind: "signal_recurrence", status: "pending" },
     ])
     await seedWindow(ended.id, {
@@ -408,7 +423,7 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
     // done today (verified today), done with a recurrence contract, stopped, reopened
     const done = await mk("done", "done and verified", { now: minutesAfter(NOW, -90 * MIN) })
     await seedContract(done.id, [
-      { kind: "ci_green", status: "passing" },
+      { kind: "ci", status: "passing" },
       { kind: "reviewer", status: "failing" },
     ])
     await seedWindow(done.id, {
@@ -463,7 +478,9 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
         writeFileSync(FIXTURE, `${JSON.stringify(actual, null, 2)}\n`)
         throw new Error(`recorded ${FIXTURE.pathname}: review it, format it, run again`)
       }
-      expect(actual).toEqual(JSON.parse(readFileSync(FIXTURE, "utf8")))
+      // Byte for byte: the same keys in the same order, not just equal values.
+      const recorded = JSON.stringify(JSON.parse(readFileSync(FIXTURE, "utf8")))
+      expect(JSON.stringify(actual)).toBe(recorded)
     })
 
     it("the recorded board has the shapes it is meant to pin", async () => {
@@ -486,6 +503,45 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
       const status = await factoryStatus(db(), NOW)
       expect(status.work?.pendingMergeApprovals).toBe(1)
       expect(status.work?.openQuestions).toBe(3)
+    })
+  })
+
+  // The board picks each item's pull request in memory; `currentPullRequest` picks it in SQL.
+  describe("the pull request of the current cycle", () => {
+    it("is the one currentPullRequest picks, for every item, including odd attempt links", async () => {
+      await seedScenario()
+      // A pull request that remembers another item's attempt of this cycle, one that remembers an
+      // attempt that does not exist, and an attempt with no branch.
+      const other = await seedItem(db(), { state: "attempt", title: "owns the attempt", cycle: 2 })
+      const theirs = await seedAttempt(db(), other.id, { number: 1, cycle: 2, branch: null })
+      const linked = await seedItem(db(), { state: "review", title: "links elsewhere", cycle: 2 })
+      await seedAttempt(db(), linked.id, { number: 1, cycle: 2, result: "approved", branch: "x" })
+      await seedPullRequest(db(), linked.id, { number: 50, branch: "x", attemptId: theirs.id })
+      await seedPullRequest(db(), linked.id, {
+        number: 51,
+        branch: "x",
+        attemptId: "no-such-attempt",
+      })
+      await seedPullRequest(db(), linked.id, { number: 52, branch: "y", attemptId: null })
+      const unbranched = await seedItem(db(), { state: "review", title: "no branch", cycle: 2 })
+      await seedAttempt(db(), unbranched.id, { number: 1, cycle: 2, result: "approved" })
+      await seedAttempt(db(), unbranched.id, { number: 2, cycle: 1, branch: "z" })
+      await seedPullRequest(db(), unbranched.id, { number: 60, branch: "z" })
+      await seedPullRequest(db(), unbranched.id, { number: 61, branch: "w" })
+
+      const board = await workBoard(db(), NOW)
+      const cards = board.columns.flatMap((c) => c.items)
+      expect(cards.length).toBeGreaterThan(20)
+      const rows = await db().select().from(workItems)
+      let withPullRequest = 0
+      for (const row of rows) {
+        const card = cards.find((c) => c.id === row.id)
+        if (!card) continue
+        const sql = await currentPullRequest(db() as never, toWorkItemRow(row))
+        expect(card.pullRequest?.number ?? null, card.title).toBe(sql?.number ?? null)
+        if (sql) withPullRequest += 1
+      }
+      expect(withPullRequest).toBeGreaterThan(5)
     })
   })
 
@@ -517,7 +573,7 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
         }
         case 2: {
           const item = await seedItem(db(), { state: "verify", now: at })
-          await seedContract(item.id, [{ kind: "ci_green" }])
+          await seedContract(item.id, [{ kind: "ci" }])
           await seedWindow(item.id, {
             startsAt: minutesAfter(at, -30 * HOUR),
             endsAt: minutesAfter(at, -HOUR),
@@ -531,7 +587,7 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
         }
         case 4: {
           const item = await seedItem(db(), { state: "done", now: at })
-          await seedContract(item.id, [{ kind: "ci_green", status: "passing" }])
+          await seedContract(item.id, [{ kind: "ci", status: "passing" }])
           break
         }
         default: {
@@ -565,8 +621,8 @@ describe("the board and the factory status (in-process Postgres, A19)", () => {
 
     it("stays under a small ceiling", async () => {
       const many = await countsFor(30)
-      expect(many.board).toBeLessThanOrEqual(30)
-      expect(many.status).toBeLessThanOrEqual(45)
+      expect(many.board).toBeLessThanOrEqual(20)
+      expect(many.status).toBeLessThanOrEqual(32)
     })
   })
 })

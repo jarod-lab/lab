@@ -47,8 +47,8 @@ describe("LevelButtons", () => {
   it("a blocked level is disabled, says why in words, and cannot be pressed", async () => {
     const { view, onChange, user } = setup({
       blockers: {
-        open_pr: "Waiting for a founder decision",
-        auto_merge: "Needs the founders' auto-merge decision",
+        open_pr: ["Waiting for a founder decision"],
+        auto_merge: ["Waiting for a founder decision", "Needs the founders' auto-merge decision"],
       },
     })
     const open = view.getByRole("button", { name: "Open PR" }) as HTMLButtonElement
@@ -75,8 +75,8 @@ describe("LevelButtons", () => {
   it("the same reason is said once for the row, however many levels it blocks", () => {
     const { view } = setup({
       blockers: {
-        open_pr: "Waiting for a founder decision",
-        auto_merge: "Waiting for a founder decision",
+        open_pr: ["Waiting for a founder decision"],
+        auto_merge: ["Waiting for a founder decision"],
       },
     })
     expect(view.getAllByText("Waiting for a founder decision")).toHaveLength(1)
@@ -85,14 +85,16 @@ describe("LevelButtons", () => {
   it("a saved level above today's ceiling stays pressed (it is shown as it is stored), disabled", () => {
     const { view } = setup({
       value: "auto_merge",
-      blockers: { auto_merge: "Waiting for a founder decision" },
+      blockers: { auto_merge: ["Waiting for a founder decision"] },
     })
     const merge = view.getByRole("button", { name: "Auto-merge" })
     expect(merge.getAttribute("aria-pressed")).toBe("true")
   })
 
   it("has no inline style and passes the a11y check", async () => {
-    const { view } = setup({ blockers: { auto_merge: "Needs the founders' auto-merge decision" } })
+    const { view } = setup({
+      blockers: { auto_merge: ["Needs the founders' auto-merge decision"] },
+    })
     expect(view.container.querySelector("[style]")).toBeNull()
     await expectNoA11yViolations(view.container.innerHTML)
   })

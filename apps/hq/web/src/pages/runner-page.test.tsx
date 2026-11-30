@@ -271,6 +271,9 @@ describe("Autonomy by signal class", () => {
       expect(buttons[0]?.getAttribute("aria-pressed")).toBe("true")
     }
     expect(autonomy.getAllByRole("button")).toHaveLength(18)
+    // Review Focus 8: a level the founders have not decided reads "Waiting for a founder decision"
+    expect(autonomy.getAllByText("Waiting for a founder decision")).toHaveLength(5)
+    expect(autonomy.getAllByText("Needs the founders' auto-merge decision")).toHaveLength(5)
   })
 
   it("says the levels are recorded until the founders decide autonomous starts, and carries no Phase 5 note", () => {

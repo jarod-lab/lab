@@ -41,26 +41,29 @@ export function samePolicy(a: PolicyConfigView, b: PolicyConfigView): boolean {
 }
 
 /**
- * Why a level of a class cannot be pressed, one sentence per blocked level (a level with no entry is
- * free). The order is the order of the cause: a limit set in code wins, then the auto-merge decision,
- * then the founders' ceiling for that class. The screen can narrow a policy and never widen it past
- * these; hq refuses the same things at the save.
+ * Why a level of a class cannot be pressed: every reason that applies, in words (a level with no
+ * entry is free). A level above what no decision can lift (`HARD_CEILING`: readiness setup stops at
+ * Open PR) says only that, since waiting would be false. Otherwise Auto-merge says it needs the
+ * founders' auto-merge decision, and any level above the founders' ceiling for that class says it
+ * is waiting for a founder decision, both when both are so. The screen can narrow a policy and never
+ * widen it past these; hq refuses the same at the save.
  */
 export function levelBlockers(
   cls: SignalClass,
   decisions: AutonomyPolicyView["decisions"],
-): Partial<Record<Level, string>> {
-  const blockers: Partial<Record<Level, string>> = {}
+): Partial<Record<Level, string[]>> {
+  const blockers: Partial<Record<Level, string[]>> = {}
   const hard = HARD_CEILING[cls]
   const ceiling = decisions.levelCeiling[cls]
   for (const level of LEVELS) {
     if (levelIndex(level) > levelIndex(hard)) {
-      blockers[level] = `Capped at ${LEVEL_LABELS[hard]} in code, whatever is decided`
-    } else if (level === "auto_merge" && !decisions.autoMerge) {
-      blockers[level] = AUTO_MERGE_NEEDS_DECISION
-    } else if (levelIndex(level) > levelIndex(ceiling)) {
-      blockers[level] = WAITING_FOR_DECISION
+      blockers[level] = [`Capped at ${LEVEL_LABELS[hard]} in code, whatever is decided`]
+      continue
     }
+    const reasons: string[] = []
+    if (levelIndex(level) > levelIndex(ceiling)) reasons.push(WAITING_FOR_DECISION)
+    if (level === "auto_merge" && !decisions.autoMerge) reasons.push(AUTO_MERGE_NEEDS_DECISION)
+    if (reasons.length > 0) blockers[level] = reasons
   }
   return blockers
 }

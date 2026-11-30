@@ -10,8 +10,8 @@ export interface LevelButtonsProps {
   value: Level
   /** Called with the level pressed, once per press of a level that is not already the value. */
   onChange(level: Level): void
-  /** A level with an entry is disabled, and the entry says why. */
-  blockers: Partial<Record<Level, string>>
+  /** A level with reasons is disabled, and the reasons say why (each distinct one is said once for the row). */
+  blockers: Partial<Record<Level, readonly string[]>>
 }
 
 /**
@@ -21,7 +21,7 @@ export interface LevelButtonsProps {
  */
 export function LevelButtons({ name, value, onChange, blockers }: LevelButtonsProps) {
   const why = useId()
-  const reasons = [...new Set(Object.values(blockers))]
+  const reasons = [...new Set(Object.values(blockers).flat())]
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
       <fieldset className="m-0 flex min-w-0 gap-1 border-0 p-0">

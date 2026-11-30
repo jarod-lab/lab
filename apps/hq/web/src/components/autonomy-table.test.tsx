@@ -71,8 +71,10 @@ describe("AutonomyTable", () => {
     expect(merges.every((b) => b.disabled)).toBe(true)
     const opens = view.getAllByRole("button", { name: "Open PR" }) as HTMLButtonElement[]
     expect(opens.every((b) => !b.disabled)).toBe(true)
-    // five classes wait on the auto-merge decision; readiness setup is capped in code, whatever is decided
+    // the shipped ceiling is Open PR, so Auto-merge is above it AND needs the auto-merge decision: both lines, on five rows
+    expect(view.getAllByText("Waiting for a founder decision")).toHaveLength(5)
     expect(view.getAllByText("Needs the founders' auto-merge decision")).toHaveLength(5)
+    // readiness setup is capped in code, whatever is decided: that is its whole reason
     expect(view.getAllByText(/Capped at Open PR in code/)).toHaveLength(1)
   })
 

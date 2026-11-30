@@ -37,8 +37,10 @@ describe("samePolicy", () => {
 })
 
 describe("levelBlockers: why a level cannot be pressed", () => {
-  it("undecided: Open PR is free, Auto-merge needs the founders' auto-merge decision", () => {
-    expect(levelBlockers("sentry", decisions())).toEqual({ auto_merge: AUTO_MERGE_NEEDS_DECISION })
+  it("undecided: Open PR is free; Auto-merge is above the ceiling and needs the auto-merge decision, and says both", () => {
+    expect(levelBlockers("sentry", decisions())).toEqual({
+      auto_merge: [WAITING_FOR_DECISION, AUTO_MERGE_NEEDS_DECISION],
+    })
   })
 
   it("a level above the founders' ceiling for that class is waiting for a decision", () => {
@@ -46,8 +48,8 @@ describe("levelBlockers: why a level cannot be pressed", () => {
       levelCeiling: { ...fixture().decisions.levelCeiling, sentry: "observe" },
     })
     expect(levelBlockers("sentry", d)).toEqual({
-      open_pr: WAITING_FOR_DECISION,
-      auto_merge: AUTO_MERGE_NEEDS_DECISION,
+      open_pr: [WAITING_FOR_DECISION],
+      auto_merge: [WAITING_FOR_DECISION, AUTO_MERGE_NEEDS_DECISION],
     })
   })
 
@@ -56,7 +58,7 @@ describe("levelBlockers: why a level cannot be pressed", () => {
       autoMerge: true,
       levelCeiling: { ...fixture().decisions.levelCeiling, sentry: "open_pr" },
     })
-    expect(levelBlockers("sentry", d)).toEqual({ auto_merge: WAITING_FOR_DECISION })
+    expect(levelBlockers("sentry", d)).toEqual({ auto_merge: [WAITING_FOR_DECISION] })
     const all = decisions({
       autoMerge: true,
       levelCeiling: { ...fixture().decisions.levelCeiling, sentry: "auto_merge" },
@@ -64,7 +66,15 @@ describe("levelBlockers: why a level cannot be pressed", () => {
     expect(levelBlockers("sentry", all)).toEqual({})
   })
 
-  it("readiness setup is capped at Open PR in code whatever the decisions say", () => {
+  it("auto-merge decided in the ceiling but not in the flag still says it needs the decision", () => {
+    const d = decisions({
+      autoMerge: false,
+      levelCeiling: { ...fixture().decisions.levelCeiling, sentry: "auto_merge" },
+    })
+    expect(levelBlockers("sentry", d)).toEqual({ auto_merge: [AUTO_MERGE_NEEDS_DECISION] })
+  })
+
+  it("readiness setup is capped at Open PR in code whatever the decisions say, and never 'waiting'", () => {
     const all = decisions({
       autoMerge: true,
       levelCeiling: Object.fromEntries(
@@ -72,7 +82,13 @@ describe("levelBlockers: why a level cannot be pressed", () => {
       ) as ReturnType<typeof fixture>["decisions"]["levelCeiling"],
     })
     expect(Object.keys(levelBlockers("readiness_setup", all))).toEqual(["auto_merge"])
-    expect(levelBlockers("readiness_setup", all).auto_merge).toMatch(/capped at Open PR in code/i)
+    expect(levelBlockers("readiness_setup", all).auto_merge).toEqual([
+      "Capped at Open PR in code, whatever is decided",
+    ])
+    // undecided too: the cap is the whole reason, a decision would not lift it
+    expect(levelBlockers("readiness_setup", decisions()).auto_merge).toEqual([
+      "Capped at Open PR in code, whatever is decided",
+    ])
     expect(levelBlockers("sentry", all)).toEqual({})
   })
 

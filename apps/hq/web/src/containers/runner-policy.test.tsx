@@ -72,6 +72,11 @@ const policyOf = (sent: FakeHq["sent"][number] | undefined): PolicyConfigShape =
   return (sent.body as { policy: PolicyConfigShape }).policy
 }
 
+const baseVersionOf = (sent: FakeHq["sent"][number] | undefined): number => {
+  if (!sent) throw new Error("no request was sent")
+  return (sent.body as { baseVersion: number }).baseVersion
+}
+
 const cachedPolicy = (app: App) =>
   app.queryClient.getQueryData<AutonomyPolicyView>(hqKeys.autonomyPolicy())
 
@@ -263,7 +268,7 @@ describe("the policy editor: levels, Save, Discard", () => {
     expect(alert.textContent).toMatch(/changed since you looked/)
     // nothing was written over the other founder's version
     expect(hq.state.autonomy.version).toBe(5)
-    expect((saves(hq)[0]?.body as { baseVersion: number }).baseVersion).toBe(0)
+    expect(baseVersionOf(saves(hq)[0])).toBe(0)
   })
 
   it("Discard restores the saved policy without a request", async () => {

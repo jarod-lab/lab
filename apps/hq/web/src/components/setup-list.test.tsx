@@ -81,6 +81,12 @@ describe("SetupList", () => {
     const view = await show()
     expect(view.container.textContent).toMatch(/You merge/)
     expect(view.container.textContent).toMatch(/asks the agent/i)
+    // only what BOTH briefs say: a pull request only, not merged, no push to the default branch.
+    // The environment-file, key and secret line is in one brief only, so it is not in the copy.
+    expect(view.container.textContent).toContain(
+      "The brief asks the agent to open a pull request only: not to merge it and not to push to the default branch.",
+    )
+    expect(view.container.textContent).not.toMatch(/environment|secret|key|workflow/i)
     expect(view.container.textContent).not.toMatch(
       /never touches|cannot touch|will not touch|guarantee/i,
     )

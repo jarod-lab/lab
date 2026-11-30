@@ -77,8 +77,8 @@ export function SetupList({
     <div className="flex min-w-0 flex-col gap-3">
       <p className="m-0 text-sm text-muted-foreground">
         A request makes a brief for a pull request that would close a gap. You merge every pull
-        request. The brief asks the agent to open a pull request only and to leave workflow files,
-        environment files, keys and secrets alone.
+        request. The brief asks the agent to open a pull request only: not to merge it and not to
+        push to the default branch.
       </p>
       {setups.length === 0 ? (
         <p className="m-0 text-sm text-faint">No gap a setup can close right now.</p>

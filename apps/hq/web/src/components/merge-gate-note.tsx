@@ -36,7 +36,9 @@ export function MergeGateNote({ verdict }: { verdict: MergeVerdictView }) {
       <p className="m-0 font-mono text-[11px] text-muted-foreground">{TIER_LABEL[verdict.tier]}</p>
       <p className="m-0 text-xs text-soft">Founder decides.</p>
       {verdict.autoMergeEnabled ? null : (
-        <p className="m-0 text-xs text-soft">Auto-merge is off. Nothing merges on its own.</p>
+        <p className="m-0 text-xs text-soft">
+          Auto-merge by policy is off: hq merges nothing on its own.
+        </p>
       )}
       {verdict.pathsKnown ? null : (
         <p className="m-0 text-xs text-soft">

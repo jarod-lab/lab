@@ -140,6 +140,31 @@ describe("CheckRow", () => {
     expect(li?.innerHTML).toContain("&lt;b&gt;x&lt;/b&gt;")
   })
 
+  it("labels the finding 'Last probe found:' when a founder's attestation, not the probe, stands behind the status", () => {
+    const attested = show(
+      row("source_maps", {
+        status: "pass",
+        source: "attested",
+        expiresAt: "2026-12-17T12:00:00.000Z",
+        probedAt: hoursAgo(1),
+        finding: "Not probed: no Sentry account is connected",
+      }),
+    )
+    expect(attested.getByText("Last probe found:")).toBeTruthy()
+    expect(attested.getByText("Not probed: no Sentry account is connected")).toBeTruthy()
+    attested.unmount()
+    const probe = show(
+      row("one_command", {
+        status: "pass",
+        source: "probe",
+        probedAt: hoursAgo(1),
+        finding: "pnpm dev exists",
+      }),
+    )
+    expect(probe.queryByText("Last probe found:")).toBeNull()
+    expect(probe.getByText("pnpm dev exists")).toBeTruthy()
+  })
+
   describe("Attest", () => {
     it("is offered for an attestable check that is not a pass, and asks first (the first click sends nothing)", async () => {
       const view = show(

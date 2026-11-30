@@ -120,11 +120,17 @@ export function CheckRow({
       </div>
       <p className="m-0 text-xs text-muted-foreground wrap-anywhere">{check.detail}</p>
       {check.finding ? (
-        <ClampedText
-          text={check.finding}
-          what="what the probe found"
-          className="text-xs leading-normal text-soft"
-        />
+        <div className="flex min-w-0 flex-col gap-0.5">
+          {/* Under a founder's attestation the probe's line is the older, weaker word: say whose it is. */}
+          {check.source === "probe" ? null : (
+            <span className="text-[11px] text-faint">Last probe found:</span>
+          )}
+          <ClampedText
+            text={check.finding}
+            what="what the probe found"
+            className="text-xs leading-normal text-soft"
+          />
+        </div>
       ) : null}
       <p className="m-0 font-mono text-[11px] text-faint wrap-anywhere">{sourceLine(check, now)}</p>
       {check.evidence.length > 0 ? (

@@ -46,14 +46,28 @@ export function staticBrief(brief: string): string {
   return kept.join("\n").trimEnd()
 }
 
+/** Lowest to highest: the rank of a level, whatever order hq lists the rows in. */
+const UNLOCK_ORDER: readonly UnlockView["level"][] = [
+  "observe",
+  "open_pr",
+  "auto_merge_tier3",
+  "auto_merge_tier2",
+]
+
 /**
  * The highest level hq lists as reached and not blocked by a founder decision. A row can be reached
  * on readiness and still blocked (Tier 3 once the undo checks are attested): readiness is evidence,
  * and a level that is blocked is not unlocked. Null when hq lists nothing reached.
  */
 export function unlockedLevel(unlocks: UnlockView[]): UnlockView | null {
-  const open = unlocks.filter((row) => row.state === "reached" && !row.blockedByDecision)
-  return open.at(-1) ?? null
+  let best: UnlockView | null = null
+  for (const row of unlocks) {
+    if (row.state !== "reached" || row.blockedByDecision) continue
+    if (best === null || UNLOCK_ORDER.indexOf(row.level) > UNLOCK_ORDER.indexOf(best.level)) {
+      best = row
+    }
+  }
+  return best
 }
 
 const GAP_ORDER = ["missing", "partial", "unknown"] as const

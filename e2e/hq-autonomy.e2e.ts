@@ -120,11 +120,21 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
   if (before.pause.paused) {
     throw new Error("agents are paused: resume them (Runner and policy) and run this again")
   }
+  // hq keeps five repos with readiness results at most (a sixth recording is refused with a bare
+  // 400 inside the seed): say so up front instead.
+  const holding = await api<{ repos: { probedAt: string | null }[] }>("GET", "/v1/readiness")
+  if (holding.repos.filter((r) => r.probedAt !== null).length >= 5) {
+    throw new Error(
+      "five repos already hold readiness results, the most hq keeps: run `pnpm wt reset-db` and try again",
+    )
+  }
   const board = await api<{ dispatch: string }>("GET", "/v1/work/board")
   expect(board.dispatch).toBe("label")
 
   let journeyError: { error: unknown } | null = null
   let pausedByThisRun = false
+  // The seed pauses and resumes once per database; if it died between the two, this run resumes.
+  let seeding = false
   const cleanup: string[] = []
   try {
     // One item of this run's repo in review, with an open pull request: what the gate note is about.
@@ -188,6 +198,7 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
     })
 
     // The policy, the pause and the readiness results, as the screenshots are seeded.
+    seeding = true
     const dir = await mkdtemp(join(tmpdir(), "hq-autonomy-e2e-"))
     try {
       const cookieFile = join(dir, "cookie")
@@ -202,6 +213,7 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+    seeding = false
 
     const seeded = await readRepo()
     const checks = seeded.groups.flatMap((g) => g.checks)
@@ -296,7 +308,7 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
     await expect(panel).toBeVisible()
     await expect(panel).toContainText(`A founder merges this: ${verdict.reasons.join("; ")}`)
     await expect(panel).toContainText("Founder decides.")
-    await expect(panel).toContainText("Nothing merges on its own")
+    await expect(panel).toContainText("Auto-merge by policy is off: hq merges nothing on its own.")
     await expect(panel).not.toContainText("will merge")
 
     // The Runner: the kill switch (a founder's own pause and resume, in the browser), then a policy
@@ -342,7 +354,10 @@ test("a founder reads seeded readiness, attests a check, asks for a probe and a 
   }
   try {
     // A journey that failed between its pause and its resume must not leave hq paused.
-    if (pausedByThisRun && (await api<PolicyReply>("GET", "/v1/autonomy/policy")).pause.paused) {
+    if (
+      (pausedByThisRun || seeding) &&
+      (await api<PolicyReply>("GET", "/v1/autonomy/policy")).pause.paused
+    ) {
       await api("POST", "/v1/autonomy/resume")
     }
     const now = await api<PolicyReply>("GET", "/v1/autonomy/policy")

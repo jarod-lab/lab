@@ -117,6 +117,22 @@ describe("unlockedLevel: what the Autonomy unlocked tile may name", () => {
     expect(unlockedLevel(open)?.level).toBe("auto_merge_tier3")
   })
 
+  it("ranks by level, not by the order hq lists the rows in (shuffled rows name the same level)", () => {
+    const open = rows.map((r) =>
+      r.level === "auto_merge_tier3" ? { ...r, blockedByDecision: false } : r,
+    )
+    for (const order of [
+      [3, 2, 1, 0],
+      [2, 0, 3, 1],
+      [1, 3, 0, 2],
+    ]) {
+      const shuffled = order.map((i) => open[i] as (typeof open)[number])
+      expect(unlockedLevel(shuffled)?.level).toBe("auto_merge_tier3")
+      const blocked = order.map((i) => rows[i] as (typeof rows)[number])
+      expect(unlockedLevel(blocked)?.level).toBe("open_pr")
+    }
+  })
+
   it("names nothing when hq lists nothing reached", () => {
     expect(unlockedLevel([])).toBeNull()
     expect(unlockedLevel([unlockFixture({ level: "observe", state: "locked" })])).toBeNull()

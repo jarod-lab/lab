@@ -62,7 +62,11 @@ describe("MergeGateNote", () => {
 
   it("says auto-merge is off while hq says it is", () => {
     const view = render(<MergeGateNote verdict={VERDICT} />)
-    expect(view.getByText(/Nothing merges on its own/)).toBeTruthy()
+    expect(
+      view.getByText("Auto-merge by policy is off: hq merges nothing on its own."),
+    ).toBeTruthy()
+    // hq knows its own policy only: it must not speak for every merger of the repo
+    expect(view.container.textContent).not.toMatch(/Nothing merges on its own/)
   })
 
   it("never says it will auto-merge, whatever the verdict (even a forged policy one)", () => {

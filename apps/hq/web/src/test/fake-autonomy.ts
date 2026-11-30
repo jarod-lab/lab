@@ -11,7 +11,7 @@ import {
   SIGNAL_CLASSES,
 } from "../../../src/policy/constants"
 import { diffPolicy } from "../../../src/policy/diff"
-import { autopilotOf, effectiveLevel } from "../../../src/policy/evaluate"
+import { autopilotOf, effectiveLevel, evaluateMerge } from "../../../src/policy/evaluate"
 import {
   computeUnlocks,
   effectiveStatus,
@@ -24,12 +24,14 @@ import {
 import type {
   AttestationFacts,
   FounderDecisions,
+  MergeFacts,
   PolicyConfig,
   ProbeStatus,
   ReadinessCheckId,
   SignalClass,
   UnlockRow,
 } from "../../../src/policy/types"
+import { filesKnown } from "../../../src/policy/tiers"
 import { validatePolicy } from "../../../src/policy/validate"
 import { itemRef } from "../../../src/operations/work-schemas"
 import { displayId, parseWorkRef } from "../../../src/work/machine"
@@ -68,6 +70,9 @@ export interface AutonomyRoute {
   write: boolean
   run: (search: URLSearchParams, body: Record<string, unknown>) => Response
 }
+
+/** How many attempts an item's detail lists (hq's own `ATTEMPTS_SHOWN`, newest first). */
+const ATTEMPTS_SHOWN = 50
 
 /** Every path of the autonomy and readiness operations, the agent's included. */
 const AUTONOMY_PREFIXES = ["/v1/autonomy/", "/v1/readiness"]
@@ -704,24 +709,71 @@ export function autonomyRoutes(env: Env) {
     if (!item) return appError(404, "NOT_FOUND", "Work item not found")
     const stored: MergeVerdictView | undefined = state.mergeVerdicts[item.id]
     if (stored) return json(200, stored)
-    // While the founders have not enabled auto-merge hq says one sentence and asks a founder.
-    if (state.autonomy.decisions.autoMerge) {
+    return json(200, computedVerdict(item))
+  }
+
+  /** An item a readiness setup made: the fake's own memory, or hq's `setup_requested` audit row. */
+  const isSetupItem = (itemId: string): boolean =>
+    setupItems.has(itemId) ||
+    state.audit.some((r) => r.kind === "setup_requested" && r.subject === itemId)
+
+  /**
+   * hq's verdict for an item with no stored one, from the item itself and by hq's own rules
+   * (`buildMergeVerdict`, data/enforce.ts): the newest fix of the current cycle, the pull request's
+   * file count, head, checks and size, the reviewer's verdict and head, the state's own policy,
+   * decisions and unlocks, then the real `evaluateMerge` and `filesKnown`. It never invents a tier.
+   * What the detail cannot carry (more attempts than it lists) is a FakeHqError, not a guess.
+   */
+  function computedVerdict(item: WorkItemDetail): MergeVerdictView {
+    const pr = item.pullRequest
+    const fix = item.attemptList
+      .filter((a) => a.kind === "fix" && a.cycle === item.cycle)
+      .sort((x, y) => y.number - x.number)[0]
+    // the detail lists the newest 50 attempts: a full list with no fix in it may hide one hq reads
+    if (!fix && item.attemptList.length >= ATTEMPTS_SHOWN) {
       return env.fail(
-        `mergeVerdicts holds no verdict for ${item.displayId}, and auto-merge is decided`,
+        `${item.displayId}'s detail lists its newest ${ATTEMPTS_SHOWN} attempts and no fix of the ` +
+          "current cycle: the fake cannot tell whether hq would find one, so it gives no verdict",
         true,
       )
     }
-    return json(200, {
+    const reviewedHeadSha = fix?.reviewer?.headSha ?? null
+    // a file list counts only when the PR's count equals the fix's list and the reviewed head is its head
+    const complete = (): string[] | null => {
+      if (!pr || !fix || pr.files === null) return null
+      if (reviewedHeadSha === null || reviewedHeadSha !== pr.headSha) return null
+      return fix.files.length === pr.files ? [...fix.files] : null
+    }
+    const paths = complete()
+    const fileCount = pr?.files ?? null
+    const checks = pr?.checks ?? []
+    const policy = state.autonomy.policy as PolicyConfig
+    const facts: MergeFacts = {
+      signalClass: (isSetupItem(item.id) ? "readiness_setup" : item.source) as SignalClass,
+      paused: state.autonomy.pause.paused,
+      factsFrom: "hq_rows",
+      paths,
+      fileCount,
+      reviewedHeadSha,
+      headSha: pr?.headSha ?? "",
+      ciAllPassed: checks.length > 0 && checks.every((c) => c.state === "passed"),
+      reviewerVerdict: fix?.reviewer?.verdict ?? null,
+      diffLines:
+        pr && pr.additions !== null && pr.deletions !== null ? pr.additions + pr.deletions : null,
+    }
+    const verdict = evaluateMerge(facts, policy, decisions(), bestUnlocks(item.repo))
+    return {
       itemId: item.id,
       displayId: displayId(item.number),
-      signalClass: setupItems.has(item.id) ? "readiness_setup" : item.source,
-      requires: "founder",
-      tier: "tier1",
-      reasons: ["auto-merge is not enabled by the founders"],
-      pathsKnown: false,
-      autoMergeEnabled: false,
+      signalClass: facts.signalClass,
+      requires: verdict.requires,
+      tier: verdict.tier,
+      reasons: verdict.reasons,
+      pathsKnown: filesKnown({ paths, fileCount }),
+      autoMergeEnabled:
+        decisions().autoMerge.allowed === true && policy.flags.autoMergeByPolicy === true,
       policyMerged: null,
-    })
+    }
   }
 
   const readReadiness = (search: URLSearchParams): Response => {

@@ -6,6 +6,15 @@ export function isLoopback(url: string): boolean
 /** The one count the seeded policy narrows: attempts a day (hq's default is 40). */
 export const SEEDED_PER_DAY: number
 
+/** The results the seed records as a probe run's: a `pass` only where the shipped agent proves one. */
+export const RESULTS: readonly {
+  checkId: string
+  status: "pass" | "partial" | "missing" | "unknown"
+  detail: string
+  evidence: string[]
+  data?: unknown
+}[]
+
 export type SeedPart = "policy" | "pause" | "readiness"
 
 export interface SeedResult {

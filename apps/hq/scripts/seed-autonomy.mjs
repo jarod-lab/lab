@@ -1,18 +1,21 @@
 // Seeds the autonomy screens' state into a running hq so every screenshot of them starts from the
 // same place: one saved policy version, one pause and one resume in the audit, and the mock's
-// readiness results for one repo (two probes that pass, a partial, a missing, three unknowns, and
-// three founder attestations).
+// readiness results for one repo (one probe that passes, a partial, a missing, four unknowns, and
+// four founder attestations).
 //
 // It writes only through hq's public `/v1` operations, as a signed-in founder: it takes a cookie
 // file (the `Cookie` header value of a founder's session, or a curl/Netscape cookie jar), signs
 // nothing in and touches no database. Every write sends the trusted Origin of the base url, as the
-// app does. It records no `pass` for a check no probe can prove (feature flags, seeded data, source
-// maps): those are partial, and a founder's attestation (the script acts as one) makes them pass,
-// as in life. It never raises a level or sets a flag: the policy it saves narrows one count.
+// app does. It records no `pass` for a check the shipped agent's probes cannot prove (preview
+// deploys, feature flags, seeded data, source maps): those are unknown or partial, as the agent
+// records them, and a founder's attestation (the script acts as one) makes them pass, as in life.
+// It never raises a level or sets a flag: the policy it saves narrows one count.
 //
 // Run it AFTER seed-work.mjs, on a database nobody else writes to: readiness is for a repo hq knows
 // (the work items name it), and a pause before the work seed would refuse its attempts. It ends with
-// agents running: it pauses once and resumes, and if it finds hq paused it resumes (and says so).
+// agents running: it pauses once and resumes it. It never lifts a pause it did not make in this run:
+// when hq is already paused it stops with an error (the pause is a founder's kill switch), and with
+// --allow-remote it skips the pause step altogether, so it never pauses a live organization.
 //
 // The audit, the policy versions and the readiness results can never be deleted, so a wrong base
 // url would leave rows in a real organization: the script refuses a base url that is not this
@@ -32,6 +35,9 @@ export { cookieHeaderFrom, isLoopback }
 /** The one count the seeded policy narrows: attempts a day (hq's default is 40). */
 export const SEEDED_PER_DAY = 30
 const POLICY_NOTE = "Seeded for the screenshots: a narrower day"
+const PAUSED_ELSEWHERE =
+  "hq is paused and the seed did not pause it in this run: a founder (or another run) did, so the " +
+  "seed leaves it paused. Resume agents from the app, then run the seed again."
 
 /** The mock's journeys: three covered, two not (the Setup agent suggests the two). */
 const JOURNEYS = [
@@ -42,13 +48,16 @@ const JOURNEYS = [
   { id: "billing-settings", covered: false },
 ]
 
-/** What the probes found, as plain text (hq stamps the time). A `pass` only where a probe can prove it. */
-const RESULTS = [
+/**
+ * What the probes found, as plain text (hq stamps the time). A `pass` only where the shipped agent's
+ * probe proves it: the agent records `preview_deploys` as unknown (A9: "Not probed; attest it").
+ */
+export const RESULTS = [
   {
     checkId: "preview_deploys",
-    status: "pass",
-    detail: "A preview URL is posted on each pull request",
-    evidence: ["12 of the last 12 pull requests have a preview deployment"],
+    status: "unknown",
+    detail: "Not probed; attest it",
+    evidence: [],
   },
   {
     checkId: "seeded_data",
@@ -100,8 +109,9 @@ const RESULTS = [
     evidence: ["src/flags.ts"],
   },
 ]
-/** What the founder vouches for: the three checks a probe cannot fully prove or cannot see. */
+/** What the founder vouches for: the checks the agent's probes cannot fully prove or cannot see. */
 const ATTESTED = [
+  ["preview_deploys", "A preview URL is posted on each of the last twelve pull requests"],
   ["seeded_data", "Ran the reset script twice: the same accounts both times"],
   ["feature_flags", "New flags default to off in the flag provider"],
   ["revert_rollback", "Reverted a deploy with one command last week"],
@@ -177,19 +187,26 @@ export async function seedAutonomy({
     built.push("policy")
   }
 
-  // The kill switch: one pause and one resume, once. Found by an audit row of kind `paused`.
-  const paused = await api("GET", "/v1/autonomy/audit?kind=paused&limit=1")
-  if (paused.events.length > 0) found.push("pause")
-  else {
-    await post("/v1/autonomy/pause", { note: "Seeded for the screenshots: a pause" })
-    await post("/v1/autonomy/resume", { note: "Seeded for the screenshots: resumed" })
-    built.push("pause")
-  }
-  // End running, whoever paused: a paused hq refuses every attempt the next seed makes.
-  const now = await api("GET", "/v1/autonomy/policy")
-  if (now.pause.paused) {
-    warnings.push("hq was paused when the seed finished its pause step, so the seed resumed it.")
-    await post("/v1/autonomy/resume", { note: "Seeded for the screenshots: resumed" })
+  // A pause that is not this run's is a founder's kill switch: the seed never lifts it, in any mode.
+  if (policy.pause.paused) throw new Error(PAUSED_ELSEWHERE)
+
+  // The kill switch: one pause and one resume, once. Found by an audit row of kind `paused`. Never
+  // on a base url that is not this machine: pausing a live organization is not the seed's to do.
+  if (allowRemote) {
+    warnings.push(
+      "The pause step is skipped under --allow-remote: a live organization is not paused.",
+    )
+  } else {
+    const paused = await api("GET", "/v1/autonomy/audit?kind=paused&limit=1")
+    if (paused.events.length > 0) found.push("pause")
+    else {
+      await post("/v1/autonomy/pause", { note: "Seeded for the screenshots: a pause" })
+      await post("/v1/autonomy/resume", { note: "Seeded for the screenshots: resumed" })
+      built.push("pause")
+    }
+    // Still paused after our resume: someone paused in between. It is theirs, so leave it.
+    const now = await api("GET", "/v1/autonomy/policy")
+    if (now.pause.paused) throw new Error(PAUSED_ELSEWHERE)
   }
 
   // Readiness: the results of a probe run, then the founder's attestations. hq must know the repo
@@ -207,14 +224,12 @@ export async function seedAutonomy({
     await post("/v1/readiness/results", { repo: lower, results: RESULTS })
     built.push("readiness")
   }
-  const checks = new Map(known.groups.flatMap((g) => g.checks).map((check) => [check.id, check]))
   const latest = built.includes("readiness")
     ? (await api("GET", `/v1/readiness?repo=${encodeURIComponent(lower)}`)).repos[0]
     : known
   const attested = new Map(
     latest.groups.flatMap((g) => g.checks).map((check) => [check.id, check.source === "attested"]),
   )
-  void checks
   for (const [checkId, note] of ATTESTED) {
     if (attested.get(checkId)) continue
     await post("/v1/readiness/attestations", { repo: lower, checkId, note })

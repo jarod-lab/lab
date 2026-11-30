@@ -114,7 +114,8 @@ describe("the pause switch on the Work header", () => {
     expect(app.getByRole("button", { name: "Pause now" })).toBeTruthy()
   })
 
-  it("no write on load, focus, visibility, online or retry", async () => {
+  // (nor on visibility or online events)
+  it("no write on load, focus or retry", async () => {
     const hq = createFakeHq()
     const app = await work(hq)
     fireEvent.focus(window)

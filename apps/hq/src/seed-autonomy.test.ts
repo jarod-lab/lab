@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
-import { seedAutonomy } from "../scripts/seed-autonomy.mjs"
+import { RESULTS, seedAutonomy } from "../scripts/seed-autonomy.mjs"
 import { seedWork } from "../scripts/seed-work.mjs"
 import { autonomyPolicySchema, readinessSchema } from "../web/src/api/schemas"
 import { urlOf } from "../web/src/test/fake-hq"
@@ -69,7 +69,8 @@ describe("seed-autonomy.mjs", () => {
     const checks = new Map(
       repo?.groups.flatMap((g) => g.checks).map((c) => [c.id, c] as const) ?? [],
     )
-    expect(checks.get("preview_deploys")).toMatchObject({ status: "pass", source: "probe" })
+    // the shipped agent never probes a preview deploy (A9 records it unknown): a founder vouches for it
+    expect(checks.get("preview_deploys")).toMatchObject({ status: "pass", source: "attested" })
     expect(checks.get("one_command")).toMatchObject({ status: "pass", source: "probe" })
     expect(checks.get("seeded_data")).toMatchObject({ status: "pass", source: "attested" })
     expect(checks.get("feature_flags")).toMatchObject({ status: "pass", source: "attested" })
@@ -88,8 +89,18 @@ describe("seed-autonomy.mjs", () => {
   it("never records a pass for a check no probe can prove, and never lifts a level", async () => {
     const policy = autonomyPolicySchema.parse(await getJson("/v1/autonomy/policy"))
     for (const cls of Object.values(policy.effective)) expect(cls.level).toBe("observe")
-    const text = readFileSync(SCRIPT, "utf8")
-    expect(text).not.toMatch(/status:\s*"pass"[^}]*(seeded_data|source_maps|feature_flags)/)
+    // what the script sends: a probe pass only for the one check the shipped agent probes and proves
+    expect(RESULTS.filter((r) => r.status === "pass").map((r) => r.checkId)).toEqual([
+      "one_command",
+    ])
+    const preview = RESULTS.find((r) => r.checkId === "preview_deploys")
+    expect(preview).toMatchObject({ status: "unknown", detail: "Not probed; attest it" })
+    // what hq shows: no check but one_command holds a probe's pass
+    const readiness = readinessSchema.parse(await getJson("/v1/readiness?repo=acme/web"))
+    const probed = (readiness.repos[0]?.groups.flatMap((g) => g.checks) ?? [])
+      .filter((c) => c.source === "probe" && c.status === "pass")
+      .map((c) => c.id)
+    expect(probed).toEqual(["one_command"])
     expect(JSON.stringify(first)).not.toContain(cookie)
   })
 
@@ -117,18 +128,59 @@ describe("seed-autonomy.mjs", () => {
     expect(await getJson("/v1/autonomy/audit?limit=100")).toEqual(before)
   })
 
-  it("ends running even when it finds hq paused, and says nothing of the cookie", async () => {
+  it("never resumes a pause it did not make in this run: it throws with the reason and sends no write", async () => {
     const paused = await hq.app.request(`${BASE}/v1/autonomy/pause`, {
       method: "POST",
       headers: { cookie, origin: BASE, "content-type": "application/json" },
       body: "{}",
     })
     expect(paused.status).toBe(200)
-    const again = await seedAutonomy({ baseUrl: BASE, cookie, fetch: appFetch(hq) })
+    const sent: string[] = []
+    const spy: typeof fetch = async (input, init) => {
+      sent.push(`${init?.method ?? "GET"} ${new URL(urlOf(input)).pathname}`)
+      return appFetch(hq)(input, init)
+    }
+    await expect(seedAutonomy({ baseUrl: BASE, cookie, fetch: spy })).rejects.toThrow(
+      /hq is paused.*did not pause it/i,
+    )
+    expect(sent.filter((call) => call.startsWith("POST "))).toEqual([])
+    // the pause is still there, a founder's to lift
     const policy = autonomyPolicySchema.parse(await getJson("/v1/autonomy/policy"))
-    expect(policy.pause.paused).toBe(false)
-    expect(again.warnings.join(" ")).toMatch(/paused/i)
-    expect(JSON.stringify(again)).not.toContain(cookie)
+    expect(policy.pause.paused).toBe(true)
+    const resumed = await hq.app.request(`${BASE}/v1/autonomy/resume`, {
+      method: "POST",
+      headers: { cookie, origin: BASE, "content-type": "application/json" },
+      body: "{}",
+    })
+    expect(resumed.status).toBe(200)
+  })
+
+  it("skips the pause step under allowRemote: the seed neither pauses nor resumes a live org", async () => {
+    const other = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    try {
+      const otherCookie = (await other.signUp("founder@example.com")).cookie
+      await seedWork({ baseUrl: BASE, cookie: otherCookie, fetch: appFetch(other) })
+      const result = await seedAutonomy({
+        baseUrl: BASE,
+        cookie: otherCookie,
+        fetch: appFetch(other),
+        allowRemote: true,
+      })
+      expect(result.built).toEqual(["policy", "readiness"])
+      expect(result.touched.some((call) => /\/v1\/autonomy\/(pause|resume)$/.test(call))).toBe(
+        false,
+      )
+      expect(result.warnings.join(" ")).toMatch(/pause step is skipped/i)
+      const audit = (await (
+        await other.app.request(`${BASE}/v1/autonomy/audit?limit=100`, {
+          headers: { cookie: otherCookie },
+        })
+      ).json()) as { events: { kind: string }[] }
+      expect(audit.events.map((e) => e.kind)).not.toContain("paused")
+      expect(audit.events.map((e) => e.kind)).not.toContain("resumed")
+    } finally {
+      await other.close()
+    }
   })
 
   it("refuses a base url that is not this machine unless allowRemote is passed, and sends nothing", async () => {

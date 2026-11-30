@@ -213,13 +213,21 @@ describe("the autonomy methods of the hq client", () => {
       path: `/v1/work-items/${WORK_IDS.review}/merge-verdict`,
       credentials: "same-origin",
     })
+    // FAC-6 has a PR of two files, a fix that lists both and a reviewer who read the PR's head:
+    // hq says Tier 3 with the paths known (the contract compares the fake with hq on this item)
     expect(verdict).toMatchObject({
       requires: "founder",
-      tier: "tier1",
-      pathsKnown: false,
+      tier: "tier3",
+      pathsKnown: true,
       reasons: ["auto-merge is not enabled by the founders"],
       policyMerged: null,
       autoMergeEnabled: false,
+    })
+    // an item with no pull request has no file list: Tier 1, never known
+    expect(await client.getMergeVerdict(WORK_IDS.triage)).toMatchObject({
+      tier: "tier1",
+      pathsKnown: false,
+      requires: "founder",
     })
     expect((await failure(client.getMergeVerdict("FAC-9999"))).kind).toBe("not-found")
   })

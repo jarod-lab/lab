@@ -2461,6 +2461,7 @@ const a403 = { status: 403, code: "FORBIDDEN" } as const
 const a404 = { status: 404, code: "NOT_FOUND" } as const
 const a409 = { status: 409, code: "CONFLICT" } as const
 
+const recordedReply = z.strictObject({ recorded: z.number().int() })
 const attemptCheckReply = z.strictObject({
   allowed: z.boolean(),
   reason: z.string().nullable(),
@@ -2473,6 +2474,9 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
   const cookies = {} as Record<Caller, string>
   let founderId = ""
   let ids: Record<"review" | "triage" | "exhausted", string>
+  // hq's clock: fixed, but the agent's result below must be NEWER than the seeded one (the newest
+  // result per check wins, and two at one instant are told apart by a random id)
+  let clock = new Date("2026-11-17T12:00:00Z")
 
   const realFetch = (as: Caller) => harnessFetch(hq.app, cookies[as])
   const readJson = async (path: string): Promise<unknown> => {
@@ -2482,7 +2486,7 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
   }
 
   beforeAll(async () => {
-    hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    hq = await createHqHarness({ founderEmails: ["founder@example.com"], now: () => clock })
     const founder = await hq.signUp("founder@example.com")
     founderId = founder.userId
     cookies.founder = founder.cookie
@@ -2510,8 +2514,12 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
     await hq.close()
   })
 
-  /** A fake that starts exactly where the real hq is now, who it signs in as included. */
-  async function fakeFromReal(as: Caller): Promise<FakeHq> {
+  /**
+   * A fake that starts exactly where the real hq is now, who it signs in as included. It carries hq's
+   * stored merge verdicts unless `verdicts` is false: then `mergeVerdicts` is empty and the fake must
+   * work every verdict out from the item itself, as hq does.
+   */
+  async function fakeFromReal(as: Caller, opts: { verdicts?: boolean } = {}): Promise<FakeHq> {
     const board = workBoardSchema.parse(await readJson("/v1/work/board"))
     const listed = workItemsPageSchema.parse(await readJson("/v1/work-items?limit=100"))
     const items = Object.fromEntries(
@@ -2522,14 +2530,17 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
         ]),
       ),
     )
-    const verdicts = Object.fromEntries(
-      await Promise.all(
-        listed.items.map(async (i) => [
-          i.id,
-          mergeVerdictStrict.parse(await readJson(`/v1/work-items/${i.id}/merge-verdict`)),
-        ]),
-      ),
-    )
+    const verdicts =
+      opts.verdicts === false
+        ? {}
+        : Object.fromEntries(
+            await Promise.all(
+              listed.items.map(async (i) => [
+                i.id,
+                mergeVerdictStrict.parse(await readJson(`/v1/work-items/${i.id}/merge-verdict`)),
+              ]),
+            ),
+          )
     return createFakeHq({
       caller: as,
       user: { id: founderId, email: "founder@example.com", name: "founder@example.com" },
@@ -2685,17 +2696,25 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
   })
 
   it("a change-log or audit page follows its cursor to the same next page in both", async () => {
+    // the seed saves one version; a second makes the change log two pages long
+    const before = await current()
+    const next = structuredClone(before.policy)
+    next.attempts.perDay = before.policy.attempts.perDay === 29 ? 28 : 29
+    const saved = await realFetch("founder")(`${BASE}/v1/autonomy/policy`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: BASE },
+      body: JSON.stringify({ baseVersion: before.version, policy: next, note: "a second version" }),
+    })
+    expect(saved.status).toBe(200)
     const fake = await fakeFromReal("founder")
     const pages = async (send: typeof fetch, path: string) => {
       const first = await observe(await send(`${BASE}${path}?limit=1`))
       const cursor = (first.body as { nextCursor: string | null }).nextCursor
-      expect(cursor).not.toBeNull()
+      expect(cursor, path).not.toBeNull()
       const second = await observe(await send(`${BASE}${path}?limit=1&cursor=${cursor}`))
       return [scrub(normalized(first.body)), scrub(normalized(second.body))]
     }
     for (const path of ["/v1/autonomy/audit", "/v1/autonomy/policy/changes"]) {
-      // one version is stored by the seed: the change log has one page, the audit several
-      if (path.endsWith("changes")) continue
       expect(await pages(fake.fetch, path), path).toEqual(await pages(realFetch("founder"), path))
     }
   })
@@ -2996,6 +3015,46 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
     ])
   })
 
+  it("merge verdicts the fake works out itself equal hq's: Tier 3 with paths known, Tier 1 without, a setup's class", async () => {
+    // a setup request makes a work item whose class is readiness_setup (hq's setup row names it)
+    const made = await realFetch("founder")(`${BASE}/v1/readiness/setups`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        repo: "acme/web",
+        checkId: "e2e_core_journeys",
+        journeyId: "invoice-export",
+      }),
+    })
+    expect([200, 409]).toContain(made.status)
+    const listed = workItemsPageSchema.parse(await readJson("/v1/work-items?limit=100"))
+    const steps: AStep[] = listed.items.map((i) => ({
+      method: "GET",
+      path: `/v1/work-items/${i.id}/merge-verdict`,
+      ...aok,
+      schema: mergeVerdictStrict,
+    }))
+    // the fake holds NO stored verdict: every answer below is its own
+    const fake = await fakeFromReal("founder", { verdicts: false })
+    expect(fake.state.mergeVerdicts).toEqual({})
+    const real = await run(steps, realFetch("founder"))
+    const faked = await run(steps, fake.fetch)
+    expect(real.every((r) => r.status === 200 && r.schemaOk)).toBe(true)
+    expect(faked.every((r) => r.status === 200 && r.schemaOk)).toBe(true)
+    steps.forEach((step, i) => {
+      expect(faked[i]?.body, step.path).toEqual(real[i]?.body)
+    })
+    const bodies = real.map(
+      (r) => r.body as { signalClass: string; tier: string; pathsKnown: boolean },
+    )
+    // the default review item has a complete, reviewed file list: hq says Tier 3, paths known
+    const review = listed.items.findIndex((i) => i.id === ids.review)
+    expect(bodies[review]).toMatchObject({ tier: "tier3", pathsKnown: true })
+    expect(bodies.some((b) => b.tier === "tier1" && !b.pathsKnown)).toBe(true)
+    expect(bodies.some((b) => b.signalClass === "readiness_setup")).toBe(true)
+    expect(fakeViolations).toHaveLength(0)
+  })
+
   it("every founder operation: signed out is 401, a non-founder 403, a foreign Origin 403, with the same kind", async () => {
     const writes: [string, unknown][] = [
       ["/v1/autonomy/policy", { baseVersion: 0, policy: {} }],
@@ -3042,6 +3101,8 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
         kind: "forbidden" as const,
       })),
       ...reads.map((path) => ({ method: "GET" as const, path, ...a403 })),
+      // validation is a POST that writes nothing, and it is still the founders' only
+      { method: "POST", path: "/v1/autonomy/policy/validation", body: {}, ...a403 },
     ])
     // a foreign Origin: hq answers 403 with the trusted-origin message, which the client reads apart
     await compare(
@@ -3075,11 +3136,19 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
     expect(scrub(normalized(await readJson("/v1/autonomy/audit?limit=100")))).toEqual(before)
   })
 
-  it("the agent's own routes are real hq only: hq answers, the fake 404s and records a violation", async () => {
-    const paths: [string, unknown][] = [
-      ["/v1/autonomy/attempt-checks", {}],
+  it("the agent's own routes are real hq only: the strict reply, the read-back, 403 and 401; the fake 404s", async () => {
+    const attempt = "/v1/autonomy/attempt-checks"
+    const results = "/v1/readiness/results"
+    const post = (as: Caller, path: string, body: unknown) =>
+      realFetch(as)(`${BASE}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+    const sent: [string, unknown][] = [
+      [attempt, {}],
       [
-        "/v1/readiness/results",
+        results,
         {
           repo: "acme/web",
           results: [
@@ -3088,16 +3157,40 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
         },
       ],
     ]
+
+    // check_attempt_start: a founder reads the strict schema, a non-founder is 403, signed out is 401
+    const founder = await post("founder", attempt, {})
+    expect(founder.status).toBe(200)
+    expect(attemptCheckReply.parse(await founder.json())).toMatchObject({ allowed: true })
+    const stranger = await post("non-founder", attempt, {})
+    expect(stranger.status).toBe(403)
+    expect(errorEnvelopeSchema.parse(await stranger.json()).error.code).toBe("FORBIDDEN")
+    const out = await post("signed-out", attempt, {})
+    expect(out.status).toBe(401)
+    expect(errorEnvelopeSchema.parse(await out.json()).error.code).toBe("UNAUTHORIZED")
+
+    // record_readiness_result: the strict reply, the read after it, and a non-founder is 403
+    clock = new Date(clock.getTime() + 60_000)
+    const recorded = await post("founder", results, sent[1]?.[1])
+    expect(recorded.status).toBe(200)
+    expect(recordedReply.parse(await recorded.json())).toEqual({ recorded: 1 })
+    const read = readinessStrict.parse(await readJson("/v1/readiness?repo=acme/web"))
+    const check = read.repos[0]?.groups
+      .flatMap((g) => g.checks)
+      .find((c) => c.id === "preview_deploys")
+    expect(check).toMatchObject({
+      status: "pass",
+      source: "probe",
+      finding: "found",
+      evidence: ["a"],
+    })
+    const refused = await post("non-founder", results, { repo: "acme/web", results: [] })
+    expect(refused.status).toBe(403)
+    expect(errorEnvelopeSchema.parse(await refused.json()).error.code).toBe("FORBIDDEN")
+
+    // the fake has no client method for either: a 404, and a violation it records
     const fake = createFakeHq()
-    for (const [path, body] of paths) {
-      const real = await observe(
-        await realFetch("founder")(`${BASE}${path}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-      )
-      expect(real.status, path).toBe(200)
+    for (const [path, body] of sent) {
       const faked = await observe(
         await fake.fetch(`${BASE}${path}`, {
           method: "POST",
@@ -3108,17 +3201,6 @@ describe("the fake answers the autonomy and readiness routes as hq does", () => 
       expect(faked.status, path).toBe(404)
       expect(errorCodeOf(faked.body), path).toBe("NOT_FOUND")
     }
-    expect(
-      attemptCheckReply.safeParse(
-        await (
-          await realFetch("founder")(`${BASE}/v1/autonomy/attempt-checks`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: "{}",
-          })
-        ).json(),
-      ).success,
-    ).toBe(true)
     expect(fakeViolations).toHaveLength(2)
     fakeViolations.length = 0
   })

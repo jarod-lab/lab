@@ -58,7 +58,7 @@ describe("PauseControl", () => {
     expect(noted.onPause).toHaveBeenLastCalledWith("Stand down")
   })
 
-  it("paused shows Resume agents and the since text, relative to hq's clock", async () => {
+  it("paused shows Resume agents and the since text", async () => {
     const { view, onResume, onPause, user } = setup({
       paused: true,
       since: "2026-11-17T11:55:00.000Z",
@@ -106,7 +106,8 @@ describe("PauseControl", () => {
     expect(paused.onResume).not.toHaveBeenCalled()
   })
 
-  it("no write on render, focus or re-render", async () => {
+  // (nothing is sent on render, on focus or on a re-render)
+  it("no write on load, focus or retry", async () => {
     const { view, onPause, onResume, user } = setup()
     await user.tab()
     view.rerender(
@@ -124,7 +125,8 @@ describe("PauseControl", () => {
     expect(onResume).not.toHaveBeenCalled()
   })
 
-  it("no inline style, every button min-h-touch, and no accessibility violation in any state", async () => {
+  // (and every button is min-h-touch, and no accessibility violation in any state)
+  it("no inline style", async () => {
     const running = setup()
     await running.user.click(running.view.getByRole("button", { name: "Pause all agents" }))
     for (const button of running.view.container.querySelectorAll("button")) {

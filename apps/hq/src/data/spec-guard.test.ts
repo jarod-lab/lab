@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { ENTRY_KINDS, entries, proposals } from "../db/schema"
 import { createHqTestDb } from "../testing"
-import { createEntry, appendVersion, editEntry } from "./entries"
+import { appendVersion, createEntry, editEntry, getEntry } from "./entries"
 import { createProposal, decideProposal, getProposal } from "./proposals"
 import { guardSpecBody } from "./spec-guard"
 import { mismatchedBody, specBody, specFields } from "./spec-guard.test.helpers"
@@ -152,7 +152,7 @@ describe("the spec guard in the data functions (real Postgres via PGlite)", () =
       now: t0,
     })
     expect(edited.version).toBe(2)
-    // And a fact entry created by hand with a spec-shaped but bad body is not guarded either.
+    // And a fact entry given a spec-shaped but mismatched body is not guarded either.
     const id = await createEntry(test.db, { kind: "fact", slug: "other", now: t0 })
     await appendVersion(test.db, {
       entryId: id,
@@ -163,6 +163,11 @@ describe("the spec guard in the data functions (real Postgres via PGlite)", () =
       author: founder,
       runId: null,
       now: t0,
+    })
+    expect(await getEntry(test.db, id, 1)).toMatchObject({
+      kind: "fact",
+      version: 1,
+      body: { text: "Edited by hand." },
     })
   })
 })

@@ -8,7 +8,7 @@ import { log } from "../log.js"
 import { isSummaryOnly } from "../trust.js"
 
 /**
- * The agent's memory: hq's brain (facts, voice, decisions, playbooks, customers).
+ * The agent's memory: hq's brain (facts, voice, decisions, playbooks, customers, specs).
  *
  * @remarks
  * eve's built-in file memory is off. Reads go to hq's search; the only write the agent has is

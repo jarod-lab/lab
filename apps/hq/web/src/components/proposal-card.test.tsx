@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
 import { proposalFixture } from "../test/fixtures"
+import { ApprovalsPage } from "../pages/approvals-page"
 import { ProposalCard } from "./proposal-card"
 
 const HOSTILE_TITLE = '<img src=x onerror="window.__pwned = 1"> Pricing'
@@ -90,15 +91,27 @@ describe("ProposalCard", () => {
     ]
     const text = lines.join("\n")
     expect(text.length).toBeGreaterThan(1200)
-    const view = renderCard(
-      {},
-      proposalFixture({
-        kind: "spec",
-        slug: "checklist",
-        title: "T".repeat(150),
-        reason: "R".repeat(300),
-        body: { text },
-      }),
+    const proposal = proposalFixture({
+      kind: "spec",
+      slug: "checklist",
+      title: "T".repeat(150),
+      reason: "R".repeat(300),
+      body: { text },
+    })
+    // Through the page, as the founder sees it: the page renders each pending proposal as a card.
+    const view = render(
+      <ApprovalsPage
+        pending={{ status: "ready", items: [proposal] }}
+        decided={{ status: "ready", items: [] }}
+        renderPending={(p) => (
+          <ProposalCard proposal={p} onDecide={vi.fn()} pending={false} error={null} />
+        )}
+        notices={{}}
+        onDismissNotice={vi.fn()}
+        hasMore={false}
+        loadingMore={false}
+        onLoadMore={vi.fn()}
+      />,
     )
     const card = view.getByRole("article")
     expect(card.textContent).toContain("proposal · spec")

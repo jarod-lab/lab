@@ -584,6 +584,48 @@ describe("the fake of hq is as strict as hq", () => {
     expect(fakeViolations).toEqual([])
   })
 
+  it("approving a malformed spec proposal is 400 BAD_REQUEST in both, and the proposal stays pending", async () => {
+    const id = crypto.randomUUID()
+    const bad = { ...specBody(), text: "Edited by hand." }
+    await hq.db.insert(proposals).values({
+      id,
+      entryId: null,
+      kind: "spec",
+      slug: `bad-${id.slice(0, 8)}`,
+      baseVersion: null,
+      title: "Bad spec",
+      body: bad,
+      reason: "seeded",
+      status: "pending",
+      proposedByType: "agent",
+      proposedById: "key_1",
+      runId: null,
+      createdAt: new Date("2026-11-17T12:00:00Z"),
+    })
+    const steps = [decide("approve", { status: 400, code: "BAD_REQUEST", schema: undefined })]
+    const cookie = await freshCookie("founder@example.com")
+    const real = await runSteps(steps, harnessFetch(hq.app, cookie), id)
+    fakeViolations.length = 0
+    const fake = createFakeHq({
+      caller: "founder",
+      proposals: [proposalFixture({ id: "spec-bad", kind: "spec", body: bad })],
+    })
+    const faked = await runSteps(steps, fake.fetch, "spec-bad")
+    expect({ statuses: faked.statuses, codes: faked.codes }).toEqual({
+      statuses: real.statuses,
+      codes: real.codes,
+    })
+    expect(real.statuses).toEqual([400])
+    expect(real.codes).toEqual(["BAD_REQUEST"])
+    expect(real.parsed.every(Boolean)).toBe(true)
+    expect(faked.parsed.every(Boolean)).toBe(true)
+    expect(faked.keys).toEqual(real.keys)
+    expect(faked.kinds).toEqual(real.kinds)
+    const pending = await hq.db.select().from(proposals).where(sql`id = ${id}`)
+    expect(pending[0]?.status).toBe("pending")
+    expect(fake.state.proposals[0]?.status).toBe("pending")
+  })
+
   it("a refused boot is 503 with a string error on every path, in the real lazy hq and the fake", async () => {
     const refusedApp = createLazyHq(
       async () => {

@@ -112,7 +112,9 @@ describe("the spec entry kind through hq's operations (PGlite)", () => {
       },
       body: new URLSearchParams({ decision: "approve" }).toString(),
     })
-    expect(res.status).toBeGreaterThanOrEqual(400)
+    // A refusal, not a crash: a thrown plain Error would be a 500.
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("The spec text does not match its fields.")
     expect(await statusOf(id)).toBe("pending")
     const list = await hq.call(as, "GET", "/v1/entries?kind=spec")
     expect(list.body.entries).toEqual([])

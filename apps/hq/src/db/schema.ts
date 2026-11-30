@@ -45,6 +45,14 @@ import { JOURNEY_ID_PATTERN } from "../policy/constants"
 import type { PolicyConfig, ProbeStatus, ReadinessCheckId } from "../policy/types"
 
 // Phase 6: the intent vocabulary. The schema imports it, never the reverse.
+import {
+  DESIGN_AUTHOR_TYPES,
+  DESIGN_COMMENT_STATUSES,
+  DESIGN_CONTENT_MAX_BYTES,
+  DESIGN_EXTENSIONS,
+  DESIGN_PR_STATES,
+  DESIGN_SLUG_PATTERN,
+} from "../design/constants"
 import { GOAL_STATES, METRIC_SOURCES, REFINEMENT_STATUSES } from "../intent/constants"
 
 /**
@@ -840,4 +848,124 @@ export const specRefinements = hq.table(
       .where(sql`${t.status} = 'requested'`),
     check("spec_refinements_base_version_positive", sql`${t.baseVersion} >= 1`),
   ],
+)
+
+/**
+ * A design: one file (`design/<slug>.<extension>`) a founder asked an agent to draft and review in
+ * versions. The extension belongs to the design, not to a version. Its status is derived from the
+ * facts in these tables (`designStatus`), never stored; `revisionRequestedAt` is the newest time a
+ * person asked for more work.
+ */
+export const designs = hq.table(
+  "designs",
+  {
+    id: text("id").primaryKey(),
+    slug: text("slug").notNull(),
+    repo: text("repo").notNull(),
+    name: text("name").notNull(),
+    extension: text("extension", { enum: DESIGN_EXTENSIONS }).notNull(),
+    brief: text("brief"),
+    specId: text("spec_id").references(() => specs.id),
+    revisionRequestedAt: at("revision_requested_at"),
+    createdBy: text("created_by").notNull(),
+    createdAt: at("created_at").notNull(),
+  },
+  (t) => [
+    unique("designs_repo_slug_unique").on(t.repo, t.slug),
+    check("designs_slug_format", sql`${t.slug} ~ ${sql.raw(`'${DESIGN_SLUG_PATTERN}'`)}`),
+  ],
+)
+
+/**
+ * One drafted version: the branch it lives on (unique, so a branch is one version) and the head the
+ * agent verified on GitHub. `prHeadSha` is the newest head a pull request event reported; when it
+ * differs from `headSha` the version has moved and cannot be accepted. `content` is the file as read
+ * from GitHub (null when absent or over the cap, at most 200 000 UTF-8 bytes); `sizeBytes` is the
+ * file's size in bytes.
+ */
+export const designVersions = hq.table(
+  "design_versions",
+  {
+    id: text("id").primaryKey(),
+    designId: text("design_id")
+      .notNull()
+      .references(() => designs.id),
+    number: integer("number").notNull(),
+    branch: text("branch").notNull(),
+    headSha: text("head_sha").notNull(),
+    prHeadSha: text("pr_head_sha"),
+    summary: text("summary").notNull(),
+    content: text("content"),
+    sizeBytes: integer("size_bytes").notNull(),
+    prNumber: integer("pr_number"),
+    prState: text("pr_state", { enum: DESIGN_PR_STATES }),
+    mergedAt: at("merged_at"),
+    acceptedBy: text("accepted_by"),
+    acceptedAt: at("accepted_at"),
+    acceptedHeadSha: text("accepted_head_sha"),
+    createdAt: at("created_at").notNull(),
+  },
+  (t) => [
+    unique("design_versions_design_number_unique").on(t.designId, t.number),
+    unique("design_versions_branch_unique").on(t.branch),
+    check("design_versions_number_positive", sql`${t.number} >= 1`),
+    check("design_versions_size_bytes_nonneg", sql`${t.sizeBytes} >= 0`),
+    // The snapshot is capped in UTF-8 bytes (octet_length), not characters. `sizeBytes` is the
+    // file's real size and may exceed the cap when no snapshot is stored (`content` null).
+    check(
+      "design_versions_content_max_bytes",
+      sql`${t.content} IS NULL OR octet_length(${t.content}) <= ${sql.raw(String(DESIGN_CONTENT_MAX_BYTES))}`,
+    ),
+  ],
+)
+
+/**
+ * A comment on a design, numbered per design from 1. An anchor is a pin on the 0 to 100 grid: both
+ * coordinates or neither (written so a lone NULL cannot slip past the check as an unknown).
+ */
+export const designComments = hq.table(
+  "design_comments",
+  {
+    id: text("id").primaryKey(),
+    designId: text("design_id")
+      .notNull()
+      .references(() => designs.id),
+    number: integer("number").notNull(),
+    versionNumber: integer("version_number").notNull(),
+    anchorX: integer("anchor_x"),
+    anchorY: integer("anchor_y"),
+    body: text("body").notNull(),
+    authorType: text("author_type", { enum: DESIGN_AUTHOR_TYPES }).notNull(),
+    authorId: text("author_id").notNull(),
+    status: text("status", { enum: DESIGN_COMMENT_STATUSES }).notNull(),
+    resolvedInVersion: integer("resolved_in_version"),
+    resolvedAt: at("resolved_at"),
+    createdAt: at("created_at").notNull(),
+  },
+  (t) => [
+    unique("design_comments_design_number_unique").on(t.designId, t.number),
+    check("design_comments_number_positive", sql`${t.number} >= 1`),
+    check(
+      "design_comments_anchor_range",
+      sql`(${t.anchorX} IS NULL) = (${t.anchorY} IS NULL) AND (${t.anchorX} IS NULL OR (${t.anchorX} BETWEEN 0 AND 100 AND ${t.anchorY} BETWEEN 0 AND 100))`,
+    ),
+  ],
+)
+
+/** A reply in a comment's thread. The last one decides `commentState` (an agent asking the founder). */
+export const designReplies = hq.table(
+  "design_replies",
+  {
+    id: text("id").primaryKey(),
+    commentId: text("comment_id")
+      .notNull()
+      .references(() => designComments.id),
+    body: text("body").notNull(),
+    authorType: text("author_type", { enum: DESIGN_AUTHOR_TYPES }).notNull(),
+    authorId: text("author_id").notNull(),
+    inVersion: integer("in_version"),
+    asksFounder: boolean("asks_founder").notNull(),
+    createdAt: at("created_at").notNull(),
+  },
+  (t) => [index("design_replies_comment_idx").on(t.commentId)],
 )

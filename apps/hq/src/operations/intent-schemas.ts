@@ -26,7 +26,7 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
 const storable = (s: string) => !s.includes("\u0000") && !LONE_SURROGATE.test(s)
 const STORABLE = "must be text that can be stored"
 
-const text = (max: number) => z.string().trim().min(1).max(max).refine(storable, STORABLE)
+export const text = (max: number) => z.string().trim().min(1).max(max).refine(storable, STORABLE)
 
 // ---------------------------------------------------------------------------------------------
 // Input pieces

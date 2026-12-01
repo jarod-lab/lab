@@ -1152,7 +1152,16 @@ describe("the intent operations (real Postgres via PGlite)", () => {
       // every earlier field is still there, for a founder and for the agent's key
       for (const body of [waiting, await statusOf({ key: agentKey })]) {
         expect(Object.keys(body).sort()).toEqual(
-          ["now", "pendingProposals", "runners", "allowance", "work", "autonomy", "intent"].sort(),
+          [
+            "now",
+            "pendingProposals",
+            "runners",
+            "allowance",
+            "work",
+            "autonomy",
+            "intent",
+            "designs",
+          ].sort(),
         )
         expect(body.autonomy).toEqual({ paused: false })
         expect(body.work).toMatchObject({ inFlight: 0, needsYou: 0 })

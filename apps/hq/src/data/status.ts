@@ -15,9 +15,12 @@ import {
   runs,
   workItems,
 } from "../db/schema"
+import { PICKUP_MODE } from "../intent/constants"
 import { WORK_STAGES } from "../work/machine"
+import { activeGoalCount } from "./goals"
 import { readPause } from "./pause"
 import { type Allowance, readAllowance } from "./spend"
+import { specsAwaitingItems } from "./specs"
 import { workTablesExist } from "./work-available"
 import { workBoard } from "./work-board"
 
@@ -37,6 +40,8 @@ export interface FactoryStatusRow {
   work: WorkCounts | null
   /** The kill switch: `paused` is the one `readPause` reads (and `get_autonomy_policy.pause` too). */
   autonomy: { paused: boolean }
+  /** Intent: the active goals, the specs with a step no item was made for, and who picks refinements up. */
+  intent: { activeGoals: number; specsAwaitingItems: number; pickup: "dispatch" | "ask" }
 }
 
 /**
@@ -87,5 +92,10 @@ export async function factoryStatus(db: Database, now: Date): Promise<FactorySta
     allowance: await readAllowance(db, now),
     work: await workCounts(db, now),
     autonomy: { paused: (await readPause(db)).paused },
+    intent: {
+      activeGoals: await activeGoalCount(db),
+      specsAwaitingItems: await specsAwaitingItems(db),
+      pickup: PICKUP_MODE,
+    },
   }
 }

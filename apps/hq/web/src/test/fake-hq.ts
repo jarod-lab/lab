@@ -147,6 +147,12 @@ const factoryStatusStrict = z.strictObject({
     .nullable(),
   // The kill switch, always sent: hq's own read of it, so it needs no readable policy.
   autonomy: z.strictObject({ paused: z.boolean() }),
+  // Intent: always sent too (the active goals, the specs awaiting items, who picks refinements up).
+  intent: z.strictObject({
+    activeGoals: z.number().int().min(0),
+    specsAwaitingItems: z.number().int().min(0),
+    pickup: z.enum(["dispatch", "ask"]),
+  }),
 })
 
 // get_digest's reply, as hq builds it: exactly these keys. `pipeline` is hq's own schema (strict at

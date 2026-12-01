@@ -70,10 +70,12 @@ import {
   workItemsFixture,
 } from "../web/src/test/fixtures"
 import { createHqHarness } from "./app.test.helpers"
+import { createGoal } from "./data/goals"
 import { insertPolicyVersion } from "./data/policy"
 import { resetWork, seedItem } from "./data/work.test.helpers"
 import { createProposal } from "./data/proposals"
 import { maximalSpecFields, specBody } from "./data/spec-guard.test.helpers"
+import { createSpec } from "./data/specs"
 import { proposals, runs, spend } from "./db/schema"
 import { DEFAULT_POLICY } from "./policy/defaults"
 import { createLazyHq } from "./lazy-hq"
@@ -1082,6 +1084,62 @@ describe("the fake answers get_factory_status as hq does", () => {
       expect(seen.status).toBe(503)
       expect(seen.text).toBe('{"error":"service unavailable"}')
       expect(errorFromReply(seen.status, seen.headers, seen.json).kind).toBe("refused")
+    }
+  })
+
+  it("the intent block: real hq and the fake agree on keys and values, and the fake refuses a block hq would never send", async () => {
+    const intentHq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    try {
+      const founder = await intentHq.signUp("founder@example.com")
+      const { goalId } = await createGoal(intentHq.db, {
+        name: "Activation",
+        metric: { source: "founder", label: "Activation", unit: "%", baseline: 38, target: 50 },
+        state: "active",
+        founderId: founder.userId,
+        now: new Date("2026-11-17T12:00:00Z"),
+      })
+      await createSpec(intentHq.db, {
+        goalId,
+        slug: "checklist",
+        title: "Checklist",
+        repo: "acme/web",
+        fields: maximalSpecFields,
+        founderId: founder.userId,
+        now: new Date("2026-11-17T12:00:00Z"),
+      })
+      const res = await harnessFetch(intentHq.app, founder.cookie)(`${BASE}/v1/factory/status`)
+      expect(res.status).toBe(200)
+      const real = (await res.json()) as FakeHqState["factoryStatus"]
+      expect(real.intent).toEqual({ activeGoals: 1, specsAwaitingItems: 1, pickup: "ask" })
+      // the client's schema reads it as it is
+      expect(factoryStatusSchema.parse(real).intent).toEqual(real.intent)
+      // the fake, holding hq's own reply, answers it back with the same keys and values
+      const fake = createFakeHq({ factoryStatus: real })
+      const back = (await (await fake.fetch(`${BASE}/v1/factory/status`)).json()) as typeof real
+      expect(back.intent).toEqual(real.intent)
+      expect(Object.keys(back.intent ?? {})).toEqual(Object.keys(real.intent ?? {}))
+      // ... and refuses what hq would never send (the fake's strict twin equals hq's shape)
+      const good = real.intent
+      if (!good) throw new Error("hq sent no intent")
+      for (const bad of [
+        { ...good, extra: 1 },
+        { activeGoals: good.activeGoals, specsAwaitingItems: good.specsAwaitingItems },
+        { ...good, pickup: "later" },
+        { ...good, activeGoals: -1 },
+        { ...good, specsAwaitingItems: 1.5 },
+      ]) {
+        const refusing = createFakeHq()
+        refusing.state.factoryStatus = { ...real, intent: bad } as typeof real
+        await expect(refusing.fetch(`${BASE}/v1/factory/status`)).rejects.toThrow()
+      }
+      const missing = createFakeHq()
+      const { intent: _gone, ...without } = real
+      missing.state.factoryStatus = without as typeof real
+      await expect(missing.fetch(`${BASE}/v1/factory/status`)).rejects.toThrow()
+      // Provoked on purpose: the setup's afterEach would otherwise fail this test.
+      fakeViolations.length = 0
+    } finally {
+      await intentHq.close()
     }
   })
 

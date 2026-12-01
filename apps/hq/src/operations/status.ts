@@ -17,7 +17,8 @@ export function statusOperations({ db, now }: HqDeps) {
       "Eve spend allowance, as get_spend_allowance reports it, and work: how many work items are " +
       "in flight, wait for a founder, have a merge approval pending or an open question (null " +
       "before the work tables exist) and autonomy.paused, whether a founder paused " +
-      "every agent. hq has no runner heartbeat or " +
+      "every agent. intent counts the active goals and the specs that wait for their items and " +
+      "says how refinement requests are picked up. hq has no runner heartbeat or " +
       "slots, so nothing here says a runner is online, busy or stuck. A box run never reports " +
       "an end: its lastOutcome is always null.",
     permissions: { hq_run: ["read"], hq_proposal: ["read"], hq_spend: ["read"] },
@@ -52,6 +53,20 @@ export function statusOperations({ db, now }: HqDeps) {
           paused: z.boolean().describe("A founder paused every agent: no new attempt starts"),
         })
         .describe("The kill switch; get_autonomy_policy says who paused and when"),
+      intent: z
+        .object({
+          activeGoals: z.number().int().describe("Goals whose state is active"),
+          specsAwaitingItems: z
+            .number()
+            .int()
+            .describe("Specs of an active goal whose newest body has a step with no item yet"),
+          pickup: z
+            .enum(["dispatch", "ask"])
+            .describe(
+              "ask: no schedule starts a model session for a request; dispatch: a schedule does",
+            ),
+        })
+        .describe("Goals and specs; a spec whose newest body does not parse is not counted"),
     }),
     hints: { readOnly: true, idempotent: true },
     examples: [{ input: {} }],
@@ -69,6 +84,7 @@ export function statusOperations({ db, now }: HqDeps) {
         allowance: toAllowanceReply(status.allowance),
         work: status.work,
         autonomy: status.autonomy,
+        intent: status.intent,
       }
     },
   })

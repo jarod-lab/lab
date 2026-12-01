@@ -5,6 +5,7 @@ import { autonomyOperations } from "./autonomy"
 import { digestOperations } from "./digest"
 import { enforceOperations } from "./enforce"
 import { entryOperations } from "./entries"
+import { intentOperations } from "./intent"
 import { policyOperations } from "./policy"
 import { proposalOperations } from "./proposals"
 import { readinessOperations } from "./readiness"
@@ -49,6 +50,7 @@ export function createHqOperations(deps: HqDeps) {
     ...digestOperations(deps),
     ...enforceOperations(deps),
     ...entryOperations(deps),
+    ...intentOperations(deps),
     ...policyOperations(deps),
     ...proposalOperations(deps),
     ...readinessOperations(deps),

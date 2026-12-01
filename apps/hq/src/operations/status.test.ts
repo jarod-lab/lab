@@ -34,6 +34,7 @@ interface StatusJson {
     openQuestions: number
   } | null
   autonomy: { paused: boolean }
+  intent: { activeGoals: number; specsAwaitingItems: number; pickup: string }
 }
 
 // get_factory_status over the real app on PGlite, with the clock fixed at 2026-11-17T12:00:00Z.
@@ -147,6 +148,7 @@ describe("get_factory_status (PGlite)", () => {
     expect(Object.keys(body).sort()).toEqual([
       "allowance",
       "autonomy",
+      "intent",
       "now",
       "pendingProposals",
       "runners",
@@ -250,6 +252,7 @@ describe("get_factory_status (PGlite)", () => {
     expect(Object.keys(body).sort()).toEqual([
       "allowance",
       "autonomy",
+      "intent",
       "now",
       "pendingProposals",
       "runners",
@@ -292,9 +295,10 @@ describe("get_factory_status (PGlite)", () => {
     await resumeAgents(hq.db, { founderId: founder.userId, now: NOW })
     const idle = await ok()
     expect(Object.keys(idle).sort()).toEqual(
-      ["allowance", "autonomy", "now", "pendingProposals", "runners", "work"].sort(),
+      ["allowance", "autonomy", "intent", "now", "pendingProposals", "runners", "work"].sort(),
     )
     expect(idle.autonomy).toEqual({ paused: false })
+    expect(idle.intent).toEqual({ activeGoals: 0, specsAwaitingItems: 0, pickup: "ask" })
     expect(idle.runners).toHaveLength(3)
     await pauseAgents(hq.db, { founderId: founder.userId, note: "hold", now: NOW })
     try {
@@ -390,6 +394,7 @@ describe("get_factory_status without the work tables (PGlite)", () => {
       expect(Object.keys(body).sort()).toEqual([
         "allowance",
         "autonomy",
+        "intent",
         "now",
         "pendingProposals",
         "runners",

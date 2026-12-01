@@ -17,6 +17,7 @@ import {
 } from "../db/schema"
 import { PICKUP_MODE } from "../intent/constants"
 import { WORK_STAGES } from "../work/machine"
+import { designWaitingCount } from "./designs"
 import { activeGoalCount } from "./goals"
 import { readPause } from "./pause"
 import { type Allowance, readAllowance } from "./spend"
@@ -42,6 +43,8 @@ export interface FactoryStatusRow {
   autonomy: { paused: boolean }
   /** Intent: the active goals, the specs with a step no item was made for, and who picks refinements up. */
   intent: { activeGoals: number; specsAwaitingItems: number; pickup: "dispatch" | "ask" }
+  /** Designs in review: drafted by the agent and waiting for a founder (the approvals badge adds it). */
+  designs: { waitingForYou: number }
 }
 
 /**
@@ -97,5 +100,6 @@ export async function factoryStatus(db: Database, now: Date): Promise<FactorySta
       specsAwaitingItems: await specsAwaitingItems(db),
       pickup: PICKUP_MODE,
     },
+    designs: { waitingForYou: await designWaitingCount(db, now) },
   }
 }

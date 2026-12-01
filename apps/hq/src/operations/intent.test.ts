@@ -838,7 +838,7 @@ describe("the intent operations (real Postgres via PGlite)", () => {
         asFounder("POST", `/v1/specs/${other}/refinements`, {}),
         asFounder("POST", `/v1/specs/${other}/refinements`, {}),
       ])
-      expect(both.map((r) => r.status).sort()).toEqual([200, 409])
+      expect(both.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 409])
       expect((await counts()).spec_refinements).toBe(2)
       expect((await asFounder("POST", `/v1/specs/${NO_ID}/refinements`, {})).status).toBe(404)
       expect(
@@ -926,6 +926,36 @@ describe("the intent operations (real Postgres via PGlite)", () => {
           (r: Json) => r.id,
         ),
       ).toEqual([requested.refinementId])
+    })
+
+    it("list_spec_refinements answers the requested ones oldest first and any other status newest first", async () => {
+      const goalId = await makeGoal()
+      const ids: string[] = []
+      for (const slug of ["one", "two", "three"]) {
+        const specId = await makeSpec(goalId, twoSteps, slug)
+        clockMs += 60_000
+        const made = ok(await asFounder("POST", `/v1/specs/${specId}/refinements`, {}))
+        ids.push(made.refinementId)
+      }
+      const listIds = async (query: string) =>
+        ok(await asAgent("GET", `/v1/spec-refinements${query}`)).refinements.map(
+          (r: Json) => r.id as string,
+        )
+      expect(await listIds("")).toEqual(ids)
+      expect(await listIds("?status=requested")).toEqual(ids)
+      for (const id of ids) {
+        clockMs += 60_000
+        ok(
+          await asAgent("POST", `/v1/spec-refinements/${id}/proposal`, {
+            title: "T",
+            fields: twoSteps,
+            reason: "r",
+          }),
+        )
+      }
+      expect(await listIds("")).toEqual([])
+      // drafted: the request made last is listed first, whatever the order they were drafted in
+      expect(await listIds("?status=drafted")).toEqual([...ids].reverse())
     })
 
     it("propose_spec_refinement with a draft whose steps are 13 is BAD_REQUEST and leaves the request requested", async () => {
@@ -1122,7 +1152,16 @@ describe("the intent operations (real Postgres via PGlite)", () => {
       // every earlier field is still there, for a founder and for the agent's key
       for (const body of [waiting, await statusOf({ key: agentKey })]) {
         expect(Object.keys(body).sort()).toEqual(
-          ["now", "pendingProposals", "runners", "allowance", "work", "autonomy", "intent"].sort(),
+          [
+            "now",
+            "pendingProposals",
+            "runners",
+            "allowance",
+            "work",
+            "autonomy",
+            "intent",
+            "designs",
+          ].sort(),
         )
         expect(body.autonomy).toEqual({ paused: false })
         expect(body.work).toMatchObject({ inFlight: 0, needsYou: 0 })

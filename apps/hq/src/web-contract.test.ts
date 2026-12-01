@@ -70,6 +70,7 @@ import {
   workItemsFixture,
 } from "../web/src/test/fixtures"
 import { createHqHarness } from "./app.test.helpers"
+import { requestDesign, recordVersion } from "./data/designs"
 import { createGoal } from "./data/goals"
 import { insertPolicyVersion } from "./data/policy"
 import { resetWork, seedItem } from "./data/work.test.helpers"
@@ -1140,6 +1141,61 @@ describe("the fake answers get_factory_status as hq does", () => {
       fakeViolations.length = 0
     } finally {
       await intentHq.close()
+    }
+  })
+
+  it("the designs block: real hq and the fake agree on keys and values, and the fake refuses a block hq would never send", async () => {
+    const designsHq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    try {
+      const founder = await designsHq.signUp("founder@example.com")
+      const t0 = new Date("2026-11-17T12:00:00Z")
+      const { designId } = await requestDesign(designsHq.db, {
+        name: "Onboarding checklist",
+        slug: "onboarding-checklist",
+        extension: "svg",
+        repo: "acme/web",
+        founderId: founder.userId,
+        now: t0,
+      })
+      await recordVersion(designsHq.db, {
+        designRef: designId,
+        branch: "agent/design-onboarding-checklist-v1",
+        headSha: "a".repeat(40),
+        summary: "First draft",
+        content: null,
+        now: new Date(t0.getTime() + 60_000),
+      })
+      const res = await harnessFetch(designsHq.app, founder.cookie)(`${BASE}/v1/factory/status`)
+      expect(res.status).toBe(200)
+      const real = (await res.json()) as FakeHqState["factoryStatus"]
+      expect(real.designs).toEqual({ waitingForYou: 1 })
+      // the client's schema reads it as it is
+      expect(factoryStatusSchema.parse(real).designs).toEqual(real.designs)
+      // the fake, holding hq's own reply, answers it back with the same keys and values
+      const fake = createFakeHq({ factoryStatus: real })
+      const back = (await (await fake.fetch(`${BASE}/v1/factory/status`)).json()) as typeof real
+      expect(back.designs).toEqual(real.designs)
+      expect(Object.keys(back.designs ?? {})).toEqual(Object.keys(real.designs ?? {}))
+      // ... and refuses what hq would never send (the fake's strict twin equals hq's shape)
+      for (const bad of [
+        { waitingForYou: 1, extra: 1 },
+        {},
+        { waitingForYou: -1 },
+        { waitingForYou: 1.5 },
+        { waitingForYou: "1" },
+      ]) {
+        const refusing = createFakeHq()
+        refusing.state.factoryStatus = { ...real, designs: bad } as unknown as typeof real
+        await expect(refusing.fetch(`${BASE}/v1/factory/status`)).rejects.toThrow()
+      }
+      const missing = createFakeHq()
+      const { designs: _gone, ...without } = real
+      missing.state.factoryStatus = without as typeof real
+      await expect(missing.fetch(`${BASE}/v1/factory/status`)).rejects.toThrow()
+      // Provoked on purpose: the setup's afterEach would otherwise fail this test.
+      fakeViolations.length = 0
+    } finally {
+      await designsHq.close()
     }
   })
 

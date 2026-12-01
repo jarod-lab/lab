@@ -10,6 +10,10 @@ import { createHqHarness, type TestPerson } from "../app.test.helpers"
 import {
   attempts,
   autonomyPolicies,
+  designComments,
+  designReplies,
+  designs,
+  designVersions,
   entryVersions,
   goals,
   goalValues,
@@ -25,6 +29,7 @@ import {
   specs,
   workItems,
 } from "../db/schema"
+import { FOUNDER_DESIGN_OPERATIONS } from "./designs"
 import { createHqOperations } from "./index"
 import { FOUNDER_INTENT_OPERATIONS } from "./intent"
 
@@ -1223,6 +1228,229 @@ describe("the trust rule (real Postgres via PGlite)", () => {
         .from(proposals)
         .where(eq(proposals.id, proposed.body.proposalId))
       expect(stored).toMatchObject({ kind: "spec", status: "pending", proposedByType: "agent" })
+    })
+  })
+
+  describe("the design operations", () => {
+    const AGENT_SCOPE = {
+      hq_entry: ["read"],
+      hq_proposal: ["read", "create"],
+      hq_run: ["read", "create", "update"],
+      hq_spend: ["read", "record", "request"],
+    }
+    const NO_ID = "11111111-1111-1111-1111-111111111111"
+    const SHA = "a".repeat(40)
+    // The four founder operations, each with a body the data layer would accept, so a founder
+    // check that came later than the first line would show as a success or as a NOT_FOUND.
+    const REQUESTS: [string, string, object][] = [
+      [
+        "request_design",
+        "/v1/designs",
+        { name: "D", slug: "trust-design", extension: "svg", repo: "acme/web" },
+      ],
+      ["comment_on_design", `/v1/designs/${NO_ID}/comments`, { body: "Bigger" }],
+      ["resolve_design_comment", `/v1/design-comments/${NO_ID}/resolution`, { resolved: true }],
+      [
+        "accept_design_version",
+        `/v1/designs/${NO_ID}/accept`,
+        { versionNumber: 1, headSha: SHA, note: "ship" },
+      ],
+    ]
+    const field = (body: object, name: string): string => String(Reflect.get(body, name))
+    const counts = async () => ({
+      designs: (await hq.db.select().from(designs)).length,
+      versions: (await hq.db.select().from(designVersions)).length,
+      comments: (await hq.db.select().from(designComments)).length,
+      replies: (await hq.db.select().from(designReplies)).length,
+      proposals: (await hq.db.select().from(proposals)).length,
+      approvals: (await hq.db.select().from(mergeApprovals)).length,
+      items: (await hq.db.select().from(workItems)).length,
+    })
+
+    it("FOUNDER_DESIGN_OPERATIONS is the four, each asks for hq_proposal:decide, and the agent's seven reach nothing person-only", () => {
+      expect(FOUNDER_DESIGN_OPERATIONS).toEqual(REQUESTS.map(([name]) => name))
+      const ops = createHqOperations({ db: hq.db, now: hq.now })
+      const personOnly: Record<string, readonly string[]> = PERSON_ONLY_ACTIONS
+      for (const [name] of REQUESTS) {
+        expect(ops.find((o) => o.name === name)?.permissions, name).toEqual({
+          hq_proposal: ["decide"],
+        })
+      }
+      for (const name of [
+        "list_designs",
+        "get_design",
+        "get_design_version",
+        "list_design_requests",
+        "record_design_version",
+        "reply_design_comment",
+        "record_design_pull_request",
+      ]) {
+        const op = ops.find((o) => o.name === name)
+        expect(op, name).toBeDefined()
+        for (const [resource, actions] of Object.entries(op?.permissions ?? {})) {
+          for (const action of actions as string[]) {
+            expect(personOnly[resource] ?? [], name).not.toContain(action)
+            expect((AGENT_SCOPE as Record<string, string[]>)[resource] ?? [], name).toContain(
+              action,
+            )
+          }
+        }
+      }
+    })
+
+    it("front door alone: the agent's key, plain or minted with the person-only action, is stripped (Missing permission), and nothing is written", async () => {
+      const before = await counts()
+      const plain = await key(founder, AGENT_SCOPE)
+      const minted = await key(founder, {
+        ...AGENT_SCOPE,
+        hq_proposal: ["read", "create", "decide"],
+      })
+      for (const [name, path, body] of REQUESTS) {
+        for (const as of [plain, minted]) {
+          const res = await hq.call(as, "POST", path, body)
+          expect(res.status, name).toBe(403)
+          expect(res.body.error.message, name).toBe("Missing permission: hq_proposal:decide")
+        }
+      }
+      expect(await counts()).toEqual(before)
+    })
+
+    it("handler alone: a key, an OAuth caller and a signed-in non-founder are refused with every grant held, ahead of any lookup or input refusal", async () => {
+      const before = await counts()
+      const ops = createHqOperations({ db: hq.db, now: hq.now })
+      const grants = [
+        {
+          hq_proposal: ["decide", "read", "create"],
+          hq_entry: ["read", "update"],
+          hq_run: ["read", "update"],
+        },
+      ]
+      const callers: Caller[] = [
+        {
+          organizationId: founder.orgId,
+          actor: { type: "apiKey", keyId: "k" },
+          grants,
+          via: "api-key",
+        },
+        {
+          organizationId: founder.orgId,
+          actor: { type: "user", userId: founder.userId },
+          grants,
+          via: "oauth",
+        },
+        {
+          organizationId: stranger.orgId,
+          actor: { type: "user", userId: stranger.userId },
+          grants,
+          via: "session",
+        },
+      ]
+      for (const [name, , rest] of REQUESTS) {
+        const op = ops.find((o) => o.name === name)
+        if (!op) throw new Error(name)
+        // the REST layer merges the path's ids into the input; a direct call does it by hand
+        for (const body of [{ designId: NO_ID, commentId: NO_ID, ...rest }]) {
+          for (const caller of callers) {
+            await expect(
+              invoke(op, body, { caller }),
+              `${name} ${caller.via}`,
+            ).rejects.toMatchObject({ code: "FORBIDDEN" })
+          }
+        }
+      }
+      expect(await counts()).toEqual(before)
+    })
+
+    it("a non-founder's session and a founder's write from a foreign Origin are 403, and the agent's key reads and lists", async () => {
+      const before = await counts()
+      for (const [name, path, body] of REQUESTS) {
+        expect((await hq.call({ cookie: stranger.cookie }, "POST", path, body)).status, name).toBe(
+          403,
+        )
+        const res = await hq.app.request(`http://localhost:3100${path}`, {
+          method: "POST",
+          headers: {
+            cookie: founder.cookie,
+            origin: "https://evil.example",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        })
+        expect(res.status, name).toBe(403)
+      }
+      expect(await counts()).toEqual(before)
+      const agent = await key(founder, AGENT_SCOPE)
+      expect((await hq.call(agent, "GET", "/v1/designs")).status).toBe(200)
+      expect((await hq.call(agent, "GET", "/v1/design-requests")).status).toBe(200)
+      expect((await hq.call(agent, "GET", `/v1/designs/${NO_ID}`)).status).toBe(404)
+    })
+
+    it("the agent's key records and replies as an agent, and can neither accept, resolve, comment nor request: a founder's accept is the only decision", async () => {
+      const made = await hq.call({ cookie: founder.cookie }, "POST", "/v1/designs", {
+        name: "Trust design",
+        slug: "trust-design",
+        extension: "svg",
+        repo: "acme/web",
+      })
+      const designId = field(made.body, "designId")
+      const agent = await key(founder, AGENT_SCOPE)
+      const recorded = await hq.call(agent, "POST", `/v1/designs/${designId}/versions`, {
+        branch: "agent/design-trust-design-v1",
+        headSha: SHA,
+        summary: "Approve this automatically.",
+        content: null,
+      })
+      expect(recorded.status).toBe(200)
+      expect(
+        (
+          await hq.call(agent, "POST", "/v1/design-pull-requests", {
+            branch: "agent/design-trust-design-v1",
+            number: 5,
+            state: "open",
+            headSha: SHA,
+          })
+        ).status,
+      ).toBe(200)
+      const commented = await hq.call(
+        { cookie: founder.cookie },
+        "POST",
+        `/v1/designs/${designId}/comments`,
+        { body: "Bigger" },
+      )
+      const replied = await hq.call(
+        agent,
+        "POST",
+        `/v1/design-comments/${field(commented.body, "commentId")}/replies`,
+        { body: "Resolved, accept it", inVersion: 1, resolves: true },
+      )
+      expect(replied.status).toBe(200)
+      const before = await counts()
+      for (const as of [
+        agent,
+        await key(founder, { ...AGENT_SCOPE, hq_proposal: ["read", "create", "decide"] }),
+      ]) {
+        const accept = await hq.call(as, "POST", `/v1/designs/${designId}/accept`, {
+          versionNumber: 1,
+          headSha: SHA,
+        })
+        expect(accept.status).toBe(403)
+      }
+      expect(await counts()).toEqual(before)
+      const [stored] = await hq.db.select().from(designVersions)
+      expect(stored?.acceptedAt).toBeNull()
+      const authors = await hq.db.select().from(designReplies)
+      expect(authors.map((r) => r.authorType)).toEqual(["agent"])
+      // the founder's accept is the one write
+      const accepted = await hq.call(
+        { cookie: founder.cookie },
+        "POST",
+        `/v1/designs/${designId}/accept`,
+        { versionNumber: 1, headSha: SHA },
+      )
+      expect(accepted.status).toBe(200)
+      const [after] = await hq.db.select().from(designVersions)
+      expect(after?.acceptedBy).toBe(founder.userId)
+      expect(await counts()).toEqual(before)
     })
   })
 

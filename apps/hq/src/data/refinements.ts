@@ -4,7 +4,7 @@
 // bookkeeping: one open request per spec (a partial unique index), drafted once.
 import type { Database } from "@lab/db"
 import { AppError } from "@lab/errors"
-import { and, asc, eq, max } from "drizzle-orm"
+import { and, asc, desc, eq, max } from "drizzle-orm"
 
 import { entries, type EntryBody, entryVersions, specRefinements, specs } from "../db/schema"
 import type { RefinementStatus } from "../intent/constants"
@@ -86,7 +86,10 @@ export async function requestRefinement(
   return { refinementId, baseVersion }
 }
 
-/** The requests with this status (default `requested`), oldest first, with their spec's slug and title. */
+/**
+ * The requests with this status (default `requested`) with their spec's slug and title: the
+ * requested ones oldest first (the order to answer them), any other status newest first.
+ */
 export async function listRefinements(
   db: Database,
   input: { status?: RefinementStatus },
@@ -96,6 +99,7 @@ export async function listRefinements(
     .from(entryVersions)
     .groupBy(entryVersions.entryId)
     .as("newest")
+  const status = input.status ?? "requested"
   return db
     .select({
       id: specRefinements.id,
@@ -114,8 +118,12 @@ export async function listRefinements(
       entryVersions,
       and(eq(entryVersions.entryId, specs.entryId), eq(entryVersions.version, newest.version)),
     )
-    .where(eq(specRefinements.status, input.status ?? "requested"))
-    .orderBy(asc(specRefinements.requestedAt), asc(specRefinements.id))
+    .where(eq(specRefinements.status, status))
+    .orderBy(
+      ...(status === "requested"
+        ? [asc(specRefinements.requestedAt), asc(specRefinements.id)]
+        : [desc(specRefinements.requestedAt), desc(specRefinements.id)]),
+    )
     .limit(REFINEMENTS_MAX)
 }
 

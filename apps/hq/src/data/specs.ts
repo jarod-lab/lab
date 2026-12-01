@@ -4,7 +4,7 @@
 // and written through `guardSpecBody`, unchanged.
 import type { Database } from "@lab/db"
 import { AppError } from "@lab/errors"
-import { asc, desc, eq, inArray, max, or, and } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, max } from "drizzle-orm"
 
 import {
   entries,
@@ -156,16 +156,24 @@ const specColumns = {
   createdAt: specs.createdAt,
 }
 
-/** A spec by its id or by its entry's slug (kind `spec`). NOT_FOUND otherwise. */
+/**
+ * A spec by its id, else by its entry's slug (kind `spec`). NOT_FOUND otherwise. The id is looked
+ * up first on its own: a slug can be spelled like another spec's id, and the id then wins, always.
+ */
 export async function resolveSpec(db: Database, ref: string): Promise<SpecRow> {
-  const [row] = await db
+  const [byId] = await db
     .select(specColumns)
     .from(specs)
     .innerJoin(entries, eq(entries.id, specs.entryId))
-    .where(or(eq(specs.id, ref), and(eq(entries.kind, "spec"), eq(entries.slug, ref))))
-    .limit(1)
-  if (!row) throw new AppError("NOT_FOUND", "Spec not found")
-  return row
+    .where(eq(specs.id, ref))
+  if (byId) return byId
+  const [bySlug] = await db
+    .select(specColumns)
+    .from(specs)
+    .innerJoin(entries, eq(entries.id, specs.entryId))
+    .where(and(eq(entries.kind, "spec"), eq(entries.slug, ref)))
+  if (!bySlug) throw new AppError("NOT_FOUND", "Spec not found")
+  return bySlug
 }
 
 export async function readSpec(
@@ -276,7 +284,11 @@ export async function listSpecsOfGoals(
   return out
 }
 
-/** Specs of an active goal whose newest readable body has a step with no item yet. */
+/**
+ * Specs of an active goal whose NEWEST body has a step with no item yet. A spec whose newest body
+ * does not parse is skipped, and there is no fallback to an older version that did: what a founder
+ * would act on is the newest text, and `create_items_from_spec` refuses it too.
+ */
 export async function specsAwaitingItems(db: Database): Promise<number> {
   const newest = db
     .select({ entryId: entryVersions.entryId, version: max(entryVersions.version).as("newest") })

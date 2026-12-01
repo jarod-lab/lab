@@ -58,6 +58,7 @@ export function factoryStatusFixture(overrides: Partial<FactoryStatus> = {}): Fa
     },
     work: { inFlight: 0, needsYou: 0, pendingMergeApprovals: 0, openQuestions: 0 },
     autonomy: { paused: false },
+    intent: { activeGoals: 0, specsAwaitingItems: 0, pickup: "ask" },
     ...overrides,
   }
 }

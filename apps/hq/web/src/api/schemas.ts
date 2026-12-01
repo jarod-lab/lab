@@ -110,6 +110,15 @@ export const factoryStatusSchema = z.object({
     .optional(),
   // The kill switch, always sent (hq's own read of it, so it needs no readable policy).
   autonomy: z.object({ paused: z.boolean() }),
+  // Intent (Phase 6): the active goals, the specs that wait for their items, and how a refinement
+  // request is picked up. Optional so an hq older than Phase 6, which sends no `intent`, parses.
+  intent: z
+    .object({
+      activeGoals: z.number().int(),
+      specsAwaitingItems: z.number().int(),
+      pickup: z.enum(["dispatch", "ask"]),
+    })
+    .optional(),
 })
 export type FactoryStatus = z.infer<typeof factoryStatusSchema>
 

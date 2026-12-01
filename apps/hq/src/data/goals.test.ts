@@ -245,6 +245,17 @@ describe("goals (real Postgres via PGlite)", () => {
     expect(await test.db.select().from(goalValues)).toEqual([])
   })
 
+  it("setGoalValue caps the note at 300 characters, as I22 does: 300 is stored, 301 is BAD_REQUEST", async () => {
+    const { goalId } = await createGoal(test.db, activation)
+    const refused = await rejection(
+      setGoalValue(test.db, { goalId, value: 1, note: "n".repeat(301), founderId, now: t0 }),
+    )
+    expect(refused.code).toBe("BAD_REQUEST")
+    expect(await test.db.select().from(goalValues)).toEqual([])
+    await setGoalValue(test.db, { goalId, value: 1, note: "n".repeat(300), founderId, now: t0 })
+    expect((await test.db.select().from(goalValues))[0]?.note).toHaveLength(300)
+  })
+
   it("updateGoal refuses a target equal to the baseline with BAD_REQUEST and writes nothing", async () => {
     const { goalId } = await createGoal(test.db, activation)
     const refused = await rejection(

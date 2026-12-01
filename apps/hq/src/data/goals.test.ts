@@ -247,7 +247,9 @@ describe("goals (real Postgres via PGlite)", () => {
     expect((await getGoal(test.db, first.goalId)).goal.metric.current).toBe(20)
     expect((await getGoal(test.db, second.goalId)).goal.metric.current).toBe(40)
     const listed = await listGoals(test.db, {})
-    expect(listed.map((g) => g.metric.current).sort((a, b) => a - b)).toEqual([20, 40])
+    expect(listed.map((g) => g.metric.current).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([
+      20, 40,
+    ])
   })
 
   it("setGoalValue refuses a non-finite value and a bad note before the write, and an unknown goal", async () => {

@@ -132,13 +132,14 @@ test("a founder creates a goal and a spec, creates the items, finds them on /app
       `/v1/work-items?repo=${encodeURIComponent(repo)}&limit=50`,
     )
     const mine = found.items.filter((i) => i.repo === repo)
-    // The journey made two; finding none would let the run pass with its items left running.
-    if (!journeyError && mine.length !== 2) {
-      throw new Error(`cleanup found ${mine.length} of this run's 2 items`)
-    }
     for (const item of mine) {
       if (item.state === "done" || item.state === "stopped") continue
       await api("POST", `/v1/work-items/${item.id}/stop`)
+    }
+    // The journey made two; finding none would let the run pass with its items left running.
+    // Counted after the stops, so a wrong count never leaves the items it did find running.
+    if (!journeyError && mine.length !== 2) {
+      throw new Error(`cleanup found ${mine.length} of this run's 2 items`)
     }
   } catch (error) {
     cleanup.push(`stopping this run's items: ${error instanceof Error ? error.message : error}`)

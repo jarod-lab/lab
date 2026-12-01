@@ -881,7 +881,7 @@ export const designs = hq.table(
  * agent verified on GitHub. `prHeadSha` is the newest head a pull request event reported; when it
  * differs from `headSha` the version has moved and cannot be accepted. `content` is the file as read
  * from GitHub (null when absent or over the cap, at most 200 000 UTF-8 bytes); `sizeBytes` is the
- * file's size in bytes.
+ * size in bytes of the stored snapshot, 0 when none is stored.
  */
 export const designVersions = hq.table(
   "design_versions",
@@ -911,7 +911,7 @@ export const designVersions = hq.table(
     check("design_versions_number_positive", sql`${t.number} >= 1`),
     check("design_versions_size_bytes_nonneg", sql`${t.sizeBytes} >= 0`),
     // The snapshot is capped in UTF-8 bytes (octet_length), not characters. `sizeBytes` is the
-    // file's real size and may exceed the cap when no snapshot is stored (`content` null).
+    // size of the STORED snapshot, 0 when none is stored (`content` null).
     check(
       "design_versions_content_max_bytes",
       sql`${t.content} IS NULL OR octet_length(${t.content}) <= ${sql.raw(String(DESIGN_CONTENT_MAX_BYTES))}`,

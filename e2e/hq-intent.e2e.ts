@@ -127,13 +127,19 @@ test("a founder creates a goal and a spec, creates the items, finds them on /app
 
   // Put hq back as far as it allows: this run's items stopped (the goal and the spec stay).
   try {
-    const found = await api<{
-      columns: { items: { id: string; repo: string; state: string }[] }[]
-    }>("GET", "/v1/work/board")
-    const mine = found.columns.flatMap((c) => c.items).filter((i) => i.repo === repo)
+    const found = await api<{ items: { id: string; repo: string; state: string }[] }>(
+      "GET",
+      `/v1/work-items?repo=${encodeURIComponent(repo)}&limit=50`,
+    )
+    const mine = found.items.filter((i) => i.repo === repo)
     for (const item of mine) {
       if (item.state === "done" || item.state === "stopped") continue
       await api("POST", `/v1/work-items/${item.id}/stop`)
+    }
+    // The journey made two; finding none would let the run pass with its items left running.
+    // Counted after the stops, so a wrong count never leaves the items it did find running.
+    if (!journeyError && mine.length !== 2) {
+      throw new Error(`cleanup found ${mine.length} of this run's 2 items`)
     }
   } catch (error) {
     cleanup.push(`stopping this run's items: ${error instanceof Error ? error.message : error}`)

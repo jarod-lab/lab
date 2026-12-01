@@ -18,8 +18,10 @@ export function statusOperations({ db, now }: HqDeps) {
       "in flight, wait for a founder, have a merge approval pending or an open question (null " +
       "before the work tables exist) and autonomy.paused, whether a founder paused " +
       "every agent. intent counts the active goals and the specs that wait for their items and " +
-      "says how refinement requests are picked up. designs.waitingForYou counts the designs in " +
-      "review. hq has no runner heartbeat or " +
+      "says how refinement requests are picked up. designs.waitingForYou counts the designs with a " +
+      "version in review that a founder can act on: a design whose newest version was merged " +
+      "without acceptance is left out unless a thread waits for a founder (a design with no pull " +
+      "request, a closed one or a moved version still counts). hq has no runner heartbeat or " +
       "slots, so nothing here says a runner is online, busy or stuck. A box run never reports " +
       "an end: its lastOutcome is always null.",
     permissions: { hq_run: ["read"], hq_proposal: ["read"], hq_spend: ["read"] },
@@ -75,7 +77,12 @@ export function statusOperations({ db, now }: HqDeps) {
             .number()
             .int()
             .nonnegative()
-            .describe("Designs in review: a version is drafted and no founder has answered"),
+            .describe(
+              "Designs with a version in review that a founder can act on: a version is drafted and " +
+                "no founder has answered. Not counted: a design whose newest version was merged " +
+                "without acceptance (never accepted, or accepted and then voided), unless a thread waits for a founder. Still counted: an in-review " +
+                "design with no pull request, a closed pull request or a moved version",
+            ),
         })
         .describe("Designs; get_design says what each one waits for"),
     }),

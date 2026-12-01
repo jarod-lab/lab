@@ -132,13 +132,13 @@ describe("drafting-designs", () => {
 
   test("the pinned sentence's baseline markers name their rules and carry a reason", () => {
     const t = flat(DRAFTING)
-    expect(t).toContain("baseline:allow-next-line no-eval")
-    expect(t).toContain("baseline:allow-next-line no-document-write")
+    // Built from parts so no assertion line carries the marker text (it would suppress rules).
+    const mark = `${"baseline"}:${"allow-next-line"}`
+    expect(t).toContain(`${mark} no-eval`)
+    expect(t).toContain(`${mark} no-document-write`)
     const own = readFileSync(import.meta.filename, "utf8")
     for (const text of [t, own]) expect(text).not.toContain(`allow-next-line ${"all"}`)
-    expect(own).toContain(
-      "baseline:allow-next-line no-eval baseline:allow-next-line no-document-write",
-    )
+    expect(own).toContain(`${mark} no-eval ${mark} no-document-write`)
     expect(t).toContain("<!-- The next line quotes the strings")
   })
 

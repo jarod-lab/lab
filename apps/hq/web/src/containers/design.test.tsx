@@ -388,6 +388,14 @@ describe("comments", () => {
       app.container.querySelector("main [onerror], main script, main a[href^='javascript']"),
     ).toBeNull()
   })
+
+  it("shows a hostile design name as text in the heading", async () => {
+    const hq = fakeWith((d) => [{ ...(d[0] as DesignDetail), name: HOSTILE }, ...d.slice(1)])
+    const app = await renderApp({ path: "/app/designs/onboarding-checklist", hq })
+    const main = await page(app, HOSTILE)
+    expect(main.getByRole("heading", { level: 1 }).textContent).toBe(HOSTILE)
+    expect(app.container.querySelector("[onerror], script, a[href^='javascript']")).toBeNull()
+  })
 })
 
 describe("Accept", () => {
@@ -789,6 +797,27 @@ describe("preview modes", () => {
     ).toBeTruthy()
     expect(main.queryByRole("group", { name: "Versions" })).toBeNull()
     expect(reads(hq, /\/versions\//)).toHaveLength(0)
+  })
+
+  it("says what a waiting request needs by how hq picks requests up: ask mode names Slack, dispatch mode says nothing", async () => {
+    const asked = mockHq()
+    const askedApp = await renderApp({ path: "/app/designs/settings-billing", hq: asked })
+    const askedMain = await page(askedApp, "Settings billing")
+    expect(
+      askedMain.getByText("Waiting for the agent. Ask it in Slack to pick up open requests."),
+    ).toBeTruthy()
+    askedApp.unmount()
+
+    const dispatched = mockHq()
+    dispatched.state.factoryStatus = {
+      ...dispatched.state.factoryStatus,
+      intent: { ...dispatched.state.factoryStatus.intent, pickup: "dispatch" },
+    } as typeof dispatched.state.factoryStatus
+    const app = await renderApp({ path: "/app/designs/settings-billing", hq: dispatched })
+    const main = await page(app, "Settings billing")
+    expect(main.getAllByText("agent drafting v1").length).toBeGreaterThan(0)
+    expect(main.queryByText(/Ask it in Slack/)).toBeNull()
+    expect(main.queryByText(/Waiting for the agent/)).toBeNull()
   })
 
   it("says the file could not be read when its read fails, and reads it again on Retry", async () => {

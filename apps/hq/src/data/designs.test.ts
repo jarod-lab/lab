@@ -782,6 +782,32 @@ describe("design data layer (in-process Postgres)", () => {
     expect(v.accepted).toMatchObject({ by: FOUNDER })
   })
 
+  it("a second merged event at another head does not clear an already-merged version's acceptance", async () => {
+    const designId = await seedDesign(1)
+    await openPr(1)
+    await accept(designId, 1)
+    await recordDesignPullRequest(db, {
+      branch: branch(1),
+      number: 41,
+      state: "merged",
+      headSha: sha1(1),
+      now: at(35),
+    })
+    // A late merged event at another head and another pull request number (the v.mergedAt === null
+    // condition of the void rule): the version is merged already, so nothing is voided.
+    await recordDesignPullRequest(db, {
+      branch: branch(1),
+      number: 99,
+      state: "merged",
+      headSha: SHA_B,
+      now: at(50),
+    })
+    const v = await getDesignVersion(db, designId, 1)
+    expect(v.accepted).toMatchObject({ by: FOUNDER })
+    expect(v).toMatchObject({ prState: "merged", mergedAt: at(35) })
+    expect((await getDesign(db, designId, at(51))).status.label).toBe("accepted")
+  })
+
   it("a merged event at a head the founder never accepted voids the acceptance and still records the merge", async () => {
     const designId = await seedDesign(1)
     await openPr(1)
@@ -972,6 +998,19 @@ describe("design data layer (in-process Postgres)", () => {
     })
     await accept(accepted, 1)
     expect(await designWaitingCount(db, at(60))).toBe(1)
+  })
+
+  it("designWaitingCount still counts a design whose pull request was closed", async () => {
+    await seedDesign(1, "closed-pr")
+    await seedDesign(1, "open-pr")
+    expect(await designWaitingCount(db, at(60))).toBe(2)
+    await recordDesignPullRequest(db, {
+      branch: branch(1, "closed-pr"),
+      number: 61,
+      state: "closed",
+      now: at(30),
+    })
+    expect(await designWaitingCount(db, at(60))).toBe(2)
   })
 
   const merge = (n: number, number_ = 40 + n, now = at(35)) =>

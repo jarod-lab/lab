@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { type ReactNode, useId } from "react"
 
 import { isAnchorValue, PinLayer, type PinItem, pinPosition } from "./pin-layer"
 
@@ -105,6 +105,7 @@ export function DesignPreview({
   pullRequestUrl,
   caption,
 }: DesignPreviewProps) {
+  const pinHelpId = useId()
   if (mode === "image" && content !== null) {
     return (
       <PreviewFrame caption={caption}>
@@ -112,6 +113,7 @@ export function DesignPreview({
           <button
             type="button"
             aria-label="Place a pin"
+            aria-describedby={pinHelpId}
             className="block min-h-touch w-full cursor-crosshair rounded-card border-0 bg-transparent p-0"
             onClick={(event) => {
               // A keyboard activation has no pointer (detail 0): it sends an unpinned comment.
@@ -130,6 +132,10 @@ export function DesignPreview({
               className="block h-auto w-full rounded-card"
             />
           </button>
+          <span id={pinHelpId} className="sr-only">
+            Click or tap the picture to pin a comment to that spot. Enter and Space do not place a
+            pin: write the comment below to send it without a pin.
+          </span>
           <PinLayer pins={pins} onPick={onPick} />
           {draft && isAnchorValue(draft.x) && isAnchorValue(draft.y) ? (
             <span
@@ -148,13 +154,15 @@ export function DesignPreview({
     return (
       <PreviewFrame caption={caption}>
         <div className="flex w-full min-w-0 flex-col gap-2">
-          <pre
+          <section
             tabIndex={0}
             aria-label={`Source of ${name} v${versionNumber}`}
-            className="m-0 max-h-[32rem] w-full min-w-0 overflow-auto rounded-control border border-border bg-background p-3 font-mono text-xs whitespace-pre-wrap text-soft wrap-anywhere"
+            className="max-h-[32rem] w-full min-w-0 overflow-auto rounded-control border border-border bg-background p-3"
           >
-            {content}
-          </pre>
+            <pre className="m-0 font-mono text-xs whitespace-pre-wrap text-soft wrap-anywhere">
+              {content}
+            </pre>
+          </section>
           <p className="m-0 text-xs text-faint">
             Shown as source. Pins are available on svg designs.
           </p>

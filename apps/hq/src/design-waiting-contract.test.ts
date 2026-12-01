@@ -123,6 +123,18 @@ describe("designs.waitingForYou: hq, the section and the fake agree", () => {
       now: at(22),
     })
     await pr("asks", 2, "merged", at(23))
+    // closed pull request: waits (an accepted limit)
+    await design("closed-pr", 1)
+    await pr("closed-pr", 1, "closed", at(14))
+    // a pull request that moved past the recorded head: waits (an accepted limit)
+    await design("moved", 1)
+    await recordDesignPullRequest(hq.db, {
+      branch: branch("moved", 1),
+      number: 43,
+      state: "open",
+      headSha: sha("9"),
+      now: at(15),
+    })
     // still drafting: does not wait
     await design("drafting", 0)
 
@@ -135,8 +147,8 @@ describe("designs.waitingForYou: hq, the section and the fake agree", () => {
       .filter(waitsForFounder)
       .map((d) => d.slug)
       .sort()
-    expect(waiting).toEqual(["asks", "no-pr", "open-pr"])
-    expect(status.designs).toEqual({ waitingForYou: 3 })
-    expect(designsWaitingOf(details)).toBe(3)
+    expect(waiting).toEqual(["asks", "closed-pr", "moved", "no-pr", "open-pr"])
+    expect(status.designs).toEqual({ waitingForYou: 5 })
+    expect(designsWaitingOf(details)).toBe(5)
   })
 })

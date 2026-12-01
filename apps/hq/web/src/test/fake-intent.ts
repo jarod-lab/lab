@@ -37,6 +37,12 @@ import { keySet, strictOf } from "./strict"
 // The other intent operations are NOT here: `get_goal`, `update_goal`, `edit_spec` and the agent's
 // refinement pair have no client method, so a call to one is a 404 and a violation, like any path
 // the app has no business calling.
+//
+// A goal's item counts (`items.linked`, `done`, `inFlight`) move on create-items ONLY. A later change
+// to a work item's state (a stop, a merge) does not move them, and the spec's step still names the
+// old state, so the next read raises a FakeHqError that blames the spec ("steps[...].item
+// disagrees with state.workItems"), not the goal: a test that moves items after creating them
+// builds the specs and the goals together.
 
 type Env = {
   state: FakeHqState
@@ -296,8 +302,16 @@ export function intentRoutes(env: Env) {
         "Its current value is computed from the linked items.",
       )
     }
-    if (![name, metric.label, unit].every(storable)) {
-      return bad("text must be text that can be stored")
+    // hq words each refusal by its field (data/goals.ts checkText); name, label and unit are checked in
+    // this order there too (the note is checked in setGoalValue, after the value).
+    for (const [field, text] of [
+      ["name", name],
+      ["metric label", metric.label],
+      ["unit", unit],
+    ] as const) {
+      if (!storable(text)) {
+        return bad(`${field} must be text that can be stored`)
+      }
     }
     const at = env.clock()
     const current = currentValue ?? null
@@ -335,6 +349,9 @@ export function intentRoutes(env: Env) {
         "this goal's value is not entered by hand",
         "An items_done goal reads the share of its linked items that are done.",
       )
+    }
+    if (parsed.data.note !== undefined && !storable(parsed.data.note)) {
+      return bad("note must be text that can be stored")
     }
     const at = env.clock()
     goal.metric.current = parsed.data.value

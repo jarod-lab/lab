@@ -652,6 +652,21 @@ describe("the fake of hq is as strict as hq", () => {
     expect(faked.parsed.every(Boolean)).toBe(true)
     expect(faked.keys).toEqual(real.keys)
     expect(faked.kinds).toEqual(real.kinds)
+    // The refusal's words are the founder's to read: message and hint match, not only the code.
+    const words = async (send: typeof fetch, proposalId: string) => {
+      const res = await send(`${BASE}/v1/proposals/${proposalId}/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision: "approve" }),
+      })
+      expect(res.status).toBe(400)
+      const { error } = (await res.json()) as { error: { message: string; hint?: string } }
+      return { message: error.message, hint: error.hint }
+    }
+    const realWords = await words(harnessFetch(hq.app, cookie), id)
+    const fakeWords = await words(fake.fetch, "spec-bad")
+    expect(realWords.message.length).toBeGreaterThan(0)
+    expect(fakeWords).toEqual(realWords)
     const pending = await hq.db.select().from(proposals).where(sql`id = ${id}`)
     expect(pending[0]?.status).toBe("pending")
     expect(fake.state.proposals[0]?.status).toBe("pending")
@@ -4044,6 +4059,15 @@ describe("the fake answers the intent and design routes as hq does", () => {
       ),
       send(`/v1/goals/${ids.checkout}/values`, { value: 95 }, { schema: valueStrict }),
       send(`/v1/goals/${ids.activation}/values`, { value: 46, note: "x".repeat(301) }, a400),
+      // a NUL cannot be stored: each field is refused in hq's words (compared value for value)
+      send(`/v1/goals/${ids.activation}/values`, { value: 46, note: "a\u0000b" }, a400),
+      send("/v1/goals", { name: "a\u0000b", metric: founderMetric }, a400),
+      send(
+        "/v1/goals",
+        { name: "Nul label", metric: { ...founderMetric, label: "a\u0000b" } },
+        a400,
+      ),
+      send("/v1/goals", { name: "Nul unit", metric: { ...founderMetric, unit: "a\u0000b" } }, a400),
       send(`/v1/goals/${ids.activation}/values`, { value: "46" }, a400),
       send(`/v1/goals/${ids.activation}/values`, {}, a400),
       send(`/v1/goals/${ids.linked}/values`, { value: 5 }, a400),
@@ -4370,9 +4394,8 @@ describe("the fake answers the intent and design routes as hq does", () => {
       await seedIntent({ baseUrl: BASE, cookie: founder.cookie, fetch: f })
       const read = async (path: string) => (await f(`${BASE}${path}`)).json()
       const goals = (await read("/v1/goals")) as { goals: unknown[] }
-      expect(goals.goals.map((g) => goalViewSchema.parse(g))).toEqual(
-        goals.goals.map((g) => goalViewSchema.parse(g)),
-      )
+      // every real goal parses with the client's schema (the comparison with the fixtures follows)
+      for (const g of goals.goals) goalViewSchema.parse(g)
       expect(normalized(goals)).toEqual(normalized({ goals: goalsFixture() }))
       for (const spec of specsFixture()) {
         expect(normalized(await read(`/v1/specs/${spec.slug}`)), spec.slug).toEqual(

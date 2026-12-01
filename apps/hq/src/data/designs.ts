@@ -1156,10 +1156,10 @@ export async function listDesignRequests(db: Database, _now: Date): Promise<Desi
 
 /**
  * How many designs wait for a founder: `in_review`, except a design whose newest version was merged
- * and never accepted. Its status stays `in_review` (nothing was accepted, so nothing is accepted), but
+ * without acceptance (never accepted, or its acceptance voided by a merge at another head). Its status stays `in_review` (nothing was accepted, so nothing is accepted), but
  * there is no pull request left to accept: it waits for the founder only while an open thread the
- * agent asked about does. A design in review with no pull request recorded yet, or a closed one,
- * still counts: the founder can comment or ask for a new version.
+ * agent asked about does. A design in review with no pull request recorded yet, a closed one or a moved
+ * version still counts: the founder can comment or ask for a new version.
  */
 export async function designWaitingCount(db: Database, _now: Date): Promise<number> {
   const review = (await summaries(db, await allDesigns(db))).filter(

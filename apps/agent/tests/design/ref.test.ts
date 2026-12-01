@@ -15,7 +15,13 @@ import {
   ownDesignPr,
   parseDesignRef,
 } from "#lib/design/ref.js"
-import { specFieldsSchema } from "#lib/hq/client.js"
+import {
+  createHqClient,
+  SPEC_CHECK_METHODS,
+  SPEC_LIMITS,
+  SPEC_STEP_ROLES,
+  specFieldsSchema,
+} from "#lib/hq/client.js"
 
 const PREFIX = "agent/"
 const REPO = "acme/widgets"
@@ -311,5 +317,43 @@ describe("the local SpecFields schema", () => {
     const verdicts = table.map(([, value]) => hqSpecFields.safeParse(value).success)
     expect(verdicts).toContain(true)
     expect(verdicts).toContain(false)
+  })
+})
+
+describe("the local copies of hq's spec and design vocabulary", () => {
+  // hq's literals (apps/hq/src/intent/constants.ts: CHECK_METHODS, STEP_ROLES, SPEC_LIMITS), written
+  // out here because the agent never imports hq's source; a role or limit that hq changes fails here.
+  test("SPEC_CHECK_METHODS, SPEC_STEP_ROLES and SPEC_LIMITS equal hq's", () => {
+    expect([...SPEC_CHECK_METHODS]).toEqual(["e2e", "ci", "reviewer", "metric", "manual"])
+    expect([...SPEC_STEP_ROLES]).toEqual(["design agent", "builder", "verifier", "founder"])
+    expect({ ...SPEC_LIMITS }).toEqual({
+      checks: 12,
+      steps: 12,
+      outOfScope: 10,
+      outcome: 2000,
+      line: 200,
+      note: 300,
+    })
+  })
+
+  test("the extension getDesign accepts is exactly hq's DESIGN_EXTENSIONS", async () => {
+    const reply = (extension: string) =>
+      createHqClient({
+        baseUrl: "http://hq.test",
+        apiKey: "k",
+        fetch: () =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify({ id: "d", slug: "x", name: "X", repo: "a/b", extension }),
+              { status: 200 },
+            ),
+          ),
+      }).getDesign("x")
+    for (const extension of HQ_EXTENSIONS) {
+      await expect(reply(extension), extension).resolves.toMatchObject({ extension })
+    }
+    for (const extension of ["png", "htm", "svgz", "HTML", ""]) {
+      await expect(reply(extension), extension).rejects.toMatchObject({ code: "BAD_REPLY" })
+    }
   })
 })

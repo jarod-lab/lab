@@ -80,6 +80,10 @@ const reasonOf = (error: unknown): string =>
 /** The text to store with the version, or null for no snapshot. */
 function snapshot(file: { text: string; bytes: number }): string | null {
   if (file.bytes > DESIGN_CONTENT_MAX_BYTES) return null
+  // The text must be the whole file: a reply with no content for a file GitHub says has bytes (or
+  // any text that is not that many bytes) is never stored as if it were the file, an empty string
+  // least of all.
+  if (Buffer.byteLength(file.text, "utf8") !== file.bytes) return null
   // hq refuses a NUL byte, and a refusal would fail the whole record over a file it cannot show.
   if (file.text.includes("\u0000")) return null
   if (Buffer.byteLength(JSON.stringify(file.text), "utf8") > CONTENT_JSON_MAX_BYTES) return null

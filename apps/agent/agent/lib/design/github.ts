@@ -1,7 +1,8 @@
 import { z } from "zod"
+import { FACTORY_REPO } from "../constants.js"
 import { fetchAppSlug } from "../github/app-token.js"
 import { githubAppId, githubPrivateKey } from "../github/credentials.js"
-import { FACTORY_REPO } from "../constants.js"
+import { type MintDependencies, mintScopedToken } from "../github/lease.js"
 import type { PullFile } from "./ref.js"
 
 /**
@@ -11,9 +12,11 @@ import type { PullFile } from "./ref.js"
  * `record_design_draft` records a version only from what GitHub itself says about the pull request,
  * so these reads are the trust boundary: the head, the repositories, the author and the changed
  * files come from here and never from a model. The REST client makes GETs only (the method is a
- * literal below), on the factory repository only, with a token the caller supplies
- * (`mintScopedToken("repo-read")`, narrowed to the repository by the lease). Nothing here logs a
- * token, and no error carries one.
+ * literal below), on the factory repository only, with a token the caller supplies. The slot's
+ * token is {@link designReadToken}: `repo-read` minted strict, so it is read-only on the factory
+ * repository and `FACTORY_TOKEN_FALLBACK` can never widen it (there is no lease or sandbox here:
+ * the runtime process makes these calls itself). Nothing here logs a token, and no error carries
+ * one.
  */
 
 /** A GitHub call that did not give a usable answer: the HTTP status, or 0 for none at all. */
@@ -94,6 +97,16 @@ const REQUEST_TIMEOUT_MS = 15_000
 
 /** Each segment of a path percent-encoded, slashes kept: a name cannot add a segment or a query. */
 const encodePath = (path: string): string => path.split("/").map(encodeURIComponent).join("/")
+
+/**
+ * The token for the design reads: the `repo-read` scope, minted STRICT. Strict never takes a token
+ * wider than the scope whatever `FACTORY_TOKEN_FALLBACK` says (`repository` would give every
+ * permission the App holds on the factory repository, `installation` every repository the
+ * installation covers), so a connector that cannot narrow fails the read instead of widening it.
+ * A failure is a `NarrowTokenError`, which `restDesignGitHub` turns into an error naming no secret.
+ */
+export const designReadToken = (dependencies: MintDependencies = {}): Promise<string> =>
+  mintScopedToken("repo-read", dependencies, { strict: true })
 
 export interface RestDesignGitHubOptions {
   /** Injected in tests: a fake GitHub. Defaults to the global fetch at the time of the call. */
@@ -212,6 +225,9 @@ export function restDesignGitHub(
     },
   }
 }
+
+/** The design reads of the memory slot: the factory repository, with {@link designReadToken}. */
+export const designGitHubFromEnv = (): DesignGitHub => restDesignGitHub(() => designReadToken())
 
 /** What GitHub gives an App slug: lower-case letters, digits and hyphens, never upper case. */
 const SLUG = /^[a-z0-9][a-z0-9-]*$/

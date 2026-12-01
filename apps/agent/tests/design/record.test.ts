@@ -488,6 +488,28 @@ describe("the content sent with a version", () => {
     expect((await s.versions())[0]?.hasContent).toBe(false)
   })
 
+  test.each([
+    ["no content at all for a small file (GitHub sent the size only)", { text: "", bytes: 5_000 }],
+    ["text shorter than the size GitHub reported", { text: "<svg/>", bytes: 100 }],
+    ["text longer than the size GitHub reported", { text: "<svg/>", bytes: 2 }],
+  ])("a snapshot is never stored when the text is not the file: %s", async (_name, file) => {
+    const s = await scene()
+    const real = restDesignGitHub(() => Promise.resolve(FAKE_TOKEN), { fetch: s.gh.fetch })
+    const github = { ...real, getFileText: async () => file }
+    expect(await s.record({ github })).toEqual({ ok: true, versionNumber: 1 })
+    expect(s.hqCalls.find((c) => c.path.endsWith("/versions"))?.body?.content).toBeNull()
+    expect((await s.versions())[0]).toMatchObject({ hasContent: false, sizeBytes: 0 })
+    expect(await s.content(1)).toBeNull()
+  })
+
+  test("an empty file whose size is 0 is stored as the empty string, not dropped", async () => {
+    const s = await scene()
+    const real = restDesignGitHub(() => Promise.resolve(FAKE_TOKEN), { fetch: s.gh.fetch })
+    const github = { ...real, getFileText: async () => ({ text: "", bytes: 0 }) }
+    expect(await s.record({ github })).toEqual({ ok: true, versionNumber: 1 })
+    expect(s.hqCalls.find((c) => c.path.endsWith("/versions"))?.body?.content).toBe("")
+  })
+
   test("the file is stored exactly as read: no trim, no normalisation", async () => {
     const text = '  \n<svg xmlns="http://www.w3.org/2000/svg">\r\n<title>é</title></svg>\n\n  '
     const { s } = await stored(text)

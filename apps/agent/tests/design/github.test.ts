@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import {
   appBotLogin,
   DesignGitHubError,
+  designReadToken,
   resetBotLoginCache,
   restDesignGitHub,
 } from "#lib/design/github.js"
 import { ownDesignPr } from "#lib/design/ref.js"
+import { NarrowTokenError, resetTokenScopeMemo } from "#lib/github/lease.js"
 import { stubGitHubApp } from "../github/support/github-app.js"
 import { createFakeGitHub, FACTORY, FAKE_TOKEN } from "./support/fake-github.js"
 
@@ -238,5 +242,58 @@ describe("restDesignGitHub", () => {
     gh.addPull(7, "x", 1)
     await rest().getPull(7)
     expect(gh.requests.every((r) => r.path.startsWith(`/repos/${FACTORY}/`))).toBe(true)
+  })
+})
+
+describe("the design read token is minted strict", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    resetTokenScopeMemo()
+  })
+
+  test.each(["", "none", "repository", "installation"])(
+    "with FACTORY_TOKEN_FALLBACK=%j a refusal to narrow is a NarrowTokenError, never a wider token",
+    async (setting) => {
+      resetTokenScopeMemo()
+      vi.stubEnv("FACTORY_TOKEN_FALLBACK", setting)
+      const requests: (readonly string[] | null)[] = []
+      let installationCalls = 0
+      await expect(
+        designReadToken({
+          installationToken: async () => {
+            installationCalls += 1
+            return "FULL-INSTALLATION-TOKEN"
+          },
+          mint: async (permissions) => {
+            requests.push(permissions)
+            if (permissions !== null) throw new Error("422: cannot narrow")
+            return "WIDE-REPOSITORY-TOKEN"
+          },
+        }),
+      ).rejects.toBeInstanceOf(NarrowTokenError)
+      // Only the repo-read scope's own rungs were asked for: never every permission the App holds.
+      expect(requests.length).toBeGreaterThan(0)
+      expect(requests).not.toContain(null)
+      expect(installationCalls).toBe(0)
+    },
+  )
+
+  test("a narrow token is taken, for the repo-read scope", async () => {
+    const asked: (readonly string[] | null)[] = []
+    const token = await designReadToken({
+      mint: async (permissions) => {
+        asked.push(permissions)
+        return "ghs_narrow"
+      },
+    })
+    expect(token).toBe("ghs_narrow")
+    expect(asked[0]).toEqual(expect.arrayContaining(["contents:read", "pull_requests:read"]))
+    expect(asked[0]?.some((permission) => permission.endsWith(":write"))).toBe(false)
+  })
+
+  test("the memory slot gets its GitHub from the strict mint and mints nothing itself", () => {
+    const slot = readFileSync(join(import.meta.dirname, "../../agent/memory/hq.ts"), "utf8")
+    expect(slot).toContain("designGitHubFromEnv")
+    expect(slot).not.toContain("mintScopedToken")
   })
 })

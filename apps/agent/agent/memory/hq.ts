@@ -1,6 +1,5 @@
 import { defineMemory } from "eve/memory"
-import { appBotLogin, restDesignGitHub } from "../lib/design/github.js"
-import { mintScopedToken } from "../lib/github/lease.js"
+import { appBotLogin, designGitHubFromEnv } from "../lib/design/github.js"
 import { hqFromEnv } from "../lib/hq/env.js"
 import { hqMemory } from "../lib/memory/hq.js"
 import { sessionSpendStore } from "../lib/spend/state.js"
@@ -17,8 +16,8 @@ export default defineMemory({
     "to change it, propose an entry (or a spec refinement) and a founder decides.",
   provider: hqMemory({
     hq: hqFromEnv,
-    // Read-only: `repo-read` on the factory repository, minted when a draft is recorded.
-    github: () => restDesignGitHub(() => mintScopedToken("repo-read")),
+    // Read-only: `repo-read` on the factory repository, minted strict when a draft is recorded.
+    github: designGitHubFromEnv,
     // The App's own login, never `resolveBotName()`'s persona-capable mention name.
     botLogin: appBotLogin,
     runId: () => {

@@ -152,7 +152,9 @@ export function createFakeGitHub(factory = FACTORY) {
         baseRepo: factory,
         authorLogin: "acme-factory[bot]",
         authorType: "Bot",
-        authorAssociation: "NONE",
+        // Live (P11, a bot-authored PR): GitHub sends CONTRIBUTOR for a bot with a history in the
+        // repository, not NONE. No trust check may key on a bot's association: it keys on the login.
+        authorAssociation: "CONTRIBUTOR",
         files: [{ filename: `design/${slug}.svg`, status: "added" }],
         ...overrides,
       }

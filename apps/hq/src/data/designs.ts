@@ -154,12 +154,15 @@ export interface DesignRequestRow {
   revisionRequestedAt: Date | null
   createdAt: Date
   openComments: {
+    commentId: string
     number: number
     versionNumber: number
     anchor: { x: number; y: number } | null
     body: string
     author: DesignAuthor
     state: CommentState
+    /** The newest reply of the thread, null when there is none. */
+    lastReply: { body: string; author: DesignAuthor; asksFounder: boolean; createdAt: Date } | null
   }[]
 }
 
@@ -172,7 +175,7 @@ const bad = (message: string, field: string, hint?: string) =>
 
 const NAME_MAX_CHARS = 200
 const BRIEF_MAX_CHARS = 10_000
-const SUMMARY_MAX_CHARS = 1_000
+const SUMMARY_MAX_CHARS = 2_000
 const COMMENT_MAX_CHARS = 100_000
 const BRANCH_MAX_CHARS = 300
 const ID_MAX_CHARS = 200
@@ -731,8 +734,9 @@ export async function recordVersion(
  * A pull request event on a design branch (the design recorder, Phase 6 Task 11b, calls this). It
  * matches `design_versions.branch` and sets the number and state (`merged` also sets `merged_at`).
  * A `headSha` sets `pr_head_sha` only, never `head_sha` (only `recordVersion` moves that, after the
- * agent's GitHub check); a push to another head, a close, or another pull request number voids an
- * acceptance that is not merged yet. Once merged, a version keeps its state and acceptance.
+ * agent's GitHub check); a push to another head (a `merged` event at a head the founder never
+ * accepted included), a close, or another pull request number voids an acceptance that is not
+ * merged yet. A version already merged keeps its state and acceptance against any later event.
  */
 export async function recordDesignPullRequest(
   db: Database,
@@ -755,7 +759,6 @@ export async function recordDesignPullRequest(
     const voids =
       v.acceptedAt !== null &&
       v.mergedAt === null &&
-      state !== "merged" &&
       (state === "closed" ||
         (headSha !== null && headSha !== v.headSha) ||
         (v.prNumber !== null && v.prNumber !== number))
@@ -1019,6 +1022,8 @@ export async function acceptVersion(
   const designId = checkUuid("designId", input.designId)
   const versionNumber = checkPositiveInt("versionNumber", input.versionNumber)
   const sha = checkHeadSha("headSha", input.headSha)
+  // The note is checked and NOT stored: the design tables hold no column for it, and the
+  // operation's description and OpenAPI say "note: not stored".
   optionalNote("note", input.note)
   const founderId = checkFounderId(input.founderId)
   const { now } = input
@@ -1120,14 +1125,26 @@ export async function listDesignRequests(db: Database, _now: Date): Promise<Desi
         createdAt: d.createdAt,
         openComments: commentRows
           .filter((c) => c.designId === s.id)
-          .map((c) => ({
-            number: c.number,
-            versionNumber: c.versionNumber,
-            anchor: anchorOf(c),
-            body: c.body,
-            author: { type: c.authorType, id: c.authorId },
-            state: stateOf(c, replies.get(c.id) ?? []),
-          })),
+          .map((c) => {
+            const last = lastReplyOf(replies.get(c.id) ?? [])
+            return {
+              commentId: c.id,
+              number: c.number,
+              versionNumber: c.versionNumber,
+              anchor: anchorOf(c),
+              body: c.body,
+              author: { type: c.authorType, id: c.authorId },
+              state: stateOf(c, replies.get(c.id) ?? []),
+              lastReply: last
+                ? {
+                    body: last.body,
+                    author: { type: last.authorType, id: last.authorId },
+                    asksFounder: last.asksFounder,
+                    createdAt: last.createdAt,
+                  }
+                : null,
+            }
+          }),
       }
     })
     .sort(

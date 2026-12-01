@@ -123,7 +123,7 @@ describe("design data layer (in-process Postgres)", () => {
   })
 
   it("requestDesign refuses a bad slug, extension, repo or text and a duplicate", async () => {
-    for (const slug of ["../x", "Bad", "", "a--b", "a/b", "x".repeat(0)]) {
+    for (const slug of ["../x", "Bad", "", "a--b", "a/b"]) {
       await expect(request({ slug })).rejects.toMatchObject({ code: "BAD_REQUEST" })
     }
     await expect(request({ extension: "exe" as unknown as "svg" })).rejects.toMatchObject({
@@ -235,7 +235,7 @@ describe("design data layer (in-process Postgres)", () => {
     await bad({ headSha: "" })
     await bad({ summary: "  " })
     await bad({ summary: "a\u0000" })
-    await bad({ summary: "x".repeat(5_000) })
+    await bad({ summary: "x".repeat(2_001) })
     await bad({ branch: "agent/design-onboarding-checklist-v1\u0000" })
     await expect(record("", 1)).rejects.toMatchObject({ code: "BAD_REQUEST" })
     await expect(record("no-such-design", 1)).rejects.toMatchObject({ code: "NOT_FOUND" })
@@ -782,6 +782,54 @@ describe("design data layer (in-process Postgres)", () => {
     expect(v.accepted).toMatchObject({ by: FOUNDER })
   })
 
+  it("a merged event at a head the founder never accepted voids the acceptance and still records the merge", async () => {
+    const designId = await seedDesign(1)
+    await openPr(1)
+    await accept(designId, 1)
+    await recordDesignPullRequest(db, {
+      branch: branch(1),
+      number: 41,
+      state: "merged",
+      headSha: SHA_B,
+      now: at(50),
+    })
+    expect(await getDesignVersion(db, designId, 1)).toMatchObject({
+      prState: "merged",
+      mergedAt: at(50),
+      prHeadSha: SHA_B,
+      moved: true,
+      accepted: null,
+    })
+    expect((await getDesign(db, designId, at(51))).status.label).toBe("v1 in review")
+    // A merged event at the accepted head keeps it.
+    const other = await seedDesign(1, "second-design")
+    await recordDesignPullRequest(db, {
+      branch: branch(1, "second-design"),
+      number: 9,
+      state: "open",
+      headSha: sha1(1),
+      now: at(20),
+    })
+    await accept(other, 1)
+    await recordDesignPullRequest(db, {
+      branch: branch(1, "second-design"),
+      number: 9,
+      state: "merged",
+      headSha: sha1(1),
+      now: at(52),
+    })
+    expect((await getDesignVersion(db, other, 1)).accepted).toMatchObject({ by: FOUNDER })
+  })
+
+  it("a summary of 2000 characters is recorded and 2001 is BAD_REQUEST", async () => {
+    const { designId } = await request()
+    await expect(record(designId, 1, { summary: "s".repeat(2_001) })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
+    expect(await record(designId, 1, { summary: "s".repeat(2_000) })).toEqual({ versionNumber: 1 })
+    expect((await getDesignVersion(db, designId, 1)).summary).toHaveLength(2_000)
+  })
+
   it("merged sets mergedAt and the status reads accepted", async () => {
     const designId = await seedDesign(1)
     await openPr(1)
@@ -843,8 +891,20 @@ describe("design data layer (in-process Postgres)", () => {
     const fresh = await request({ slug: "needs-first-draft", name: "Needs a first draft" })
     const revised = await seedDesign(2, "needs-revision")
     const quiet = await seedDesign(1, "in-review")
-    await comment(revised, { body: "Pin one", anchor: { x: 10, y: 20 }, now: at(50) })
-    await comment(revised, { body: "Pin two", now: at(51) })
+    const pinOne = await comment(revised, {
+      body: "Pin one",
+      anchor: { x: 10, y: 20 },
+      now: at(50),
+    })
+    const pinTwo = await comment(revised, { body: "Pin two", now: at(51) })
+    await addAgentReply(db, {
+      commentId: pinTwo.commentId as string,
+      body: "Which one do you mean?",
+      resolves: false,
+      asksFounder: true,
+      agentId: "agent-key",
+      now: at(52),
+    })
     const resolved = await comment(revised, { body: "Pin three", now: at(52) })
     await setCommentResolved(db, {
       commentId: resolved.commentId as string,
@@ -871,6 +931,21 @@ describe("design data layer (in-process Postgres)", () => {
       [1, "Pin one", { x: 10, y: 20 }],
       [2, "Pin two", null],
     ])
+    // The agent answers by comment id, and sees the thread's last reply.
+    expect(second?.openComments.map((c) => c.commentId)).toEqual([
+      pinOne.commentId,
+      pinTwo.commentId,
+    ])
+    expect(second?.openComments[0]?.lastReply).toBeNull()
+    expect(second?.openComments[1]).toMatchObject({
+      state: "waiting_for_you",
+      lastReply: {
+        body: "Which one do you mean?",
+        author: { type: "agent", id: "agent-key" },
+        asksFounder: true,
+        createdAt: at(52),
+      },
+    })
     // A design the agent answered is no longer a request.
     await record(revised, 3, {
       branch: branch(3, "needs-revision"),

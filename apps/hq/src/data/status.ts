@@ -43,7 +43,12 @@ export interface FactoryStatusRow {
   autonomy: { paused: boolean }
   /** Intent: the active goals, the specs with a step no item was made for, and who picks refinements up. */
   intent: { activeGoals: number; specsAwaitingItems: number; pickup: "dispatch" | "ask" }
-  /** Designs in review: drafted by the agent and waiting for a founder (the approvals badge adds it). */
+  /**
+   * Designs with a version in review that a founder can act on (the approvals badge adds it).
+   * Excludes a design whose newest version was merged and never accepted, unless a thread waits
+   * for a founder. Accepted limit: an in-review design with no pull request, a closed one or a
+   * moved version still counts.
+   */
   designs: { waitingForYou: number }
 }
 

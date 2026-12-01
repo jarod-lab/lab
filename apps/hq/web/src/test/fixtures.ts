@@ -1,15 +1,21 @@
 import type {
   AttemptView,
   AutonomyPolicyView,
+  CommentView,
+  DesignDetail,
+  DesignVersion,
+  DesignVersionDetail,
   Digest,
   DigestPipeline,
   FactoryStatus,
+  GoalView,
   NeedsYou,
   Policy,
   Proposal,
   QuestionView,
   ReadinessView,
   RepoReadinessView,
+  SpecDetail,
   UnlockView,
   WorkBoard,
   WorkItemDetail,
@@ -1191,4 +1197,448 @@ export function repoReadinessFixture(
 /** What a fresh hq replies to `get_readiness` for the repo its work names (acme/web). */
 export function readinessFixture(overrides: Partial<ReadinessView> = {}): ReadinessView {
   return { repos: [repoReadinessFixture()], ...overrides }
+}
+
+// ---- intent and designs (Phase 6) ----------------------------------------------------------------
+// The world scripts/seed-intent.mjs makes in a fresh hq, as hq answers it: web-contract.test.ts
+// compares each of these with a real seed value for value (ids named by appearance, times aside),
+// so a fixture can never be looser than, or different from, what hq returns.
+
+export const INTENT_IDS = {
+  goalActivation: "5a0f5e64-0b0d-4c53-9d9f-2a1c0d6e7001",
+  goalCheckout: "5a0f5e64-0b0d-4c53-9d9f-2a1c0d6e7002",
+  goalBilling: "5a0f5e64-0b0d-4c53-9d9f-2a1c0d6e7003",
+  specChecklist: "6b1a6f75-1c1e-4d64-8eae-3b2d1e7f8001",
+  specCheckout: "6b1a6f75-1c1e-4d64-8eae-3b2d1e7f8002",
+} as const
+
+export const DESIGN_IDS = {
+  checklist: "7c2b7a86-2d2f-4e75-9fbf-4c3e2f8a9001",
+  notes: "7c2b7a86-2d2f-4e75-9fbf-4c3e2f8a9002",
+  comments: [
+    "8d3c8b97-3e3a-4f86-80c0-5d4f3a9bb001",
+    "8d3c8b97-3e3a-4f86-80c0-5d4f3a9bb002",
+    "8d3c8b97-3e3a-4f86-80c0-5d4f3a9bb003",
+    "8d3c8b97-3e3a-4f86-80c0-5d4f3a9bb004",
+    "8d3c8b97-3e3a-4f86-80c0-5d4f3a9bb005",
+  ],
+  replies: [
+    "9e4d9ca8-4f4b-4097-91d1-6e5a4bacc001",
+    "9e4d9ca8-4f4b-4097-91d1-6e5a4bacc002",
+    "9e4d9ca8-4f4b-4097-91d1-6e5a4bacc003",
+    "9e4d9ca8-4f4b-4097-91d1-6e5a4bacc004",
+    "9e4d9ca8-4f4b-4097-91d1-6e5a4bacc005",
+  ],
+} as const
+
+/** The head of each version: 40 hex characters. */
+export const DESIGN_SHAS = {
+  checklist: { v1: "a1".repeat(20), v2: "b2".repeat(20), v3: "c3".repeat(20) },
+  notes: { v1: "d4".repeat(20), v2: "e5".repeat(20) },
+} as const
+/** The pull request recorded on the checklist's v3. */
+export const DESIGN_PR_NUMBER = 214
+
+/** Goal and spec times are earlier than hq's `now` in the fake (2026-11-17T12:00:00Z). */
+const T = (hhmm: string, day = "17") => `2026-11-${day}T${hhmm}:00.000Z`
+
+export function goalFixture(overrides: Partial<GoalView> = {}): GoalView {
+  return {
+    id: INTENT_IDS.goalActivation,
+    name: "Onboarding activation",
+    metric: {
+      label: "Activation within 7 days",
+      unit: "%",
+      baseline: 38,
+      target: 50,
+      source: "founder",
+      current: 41,
+      currentAt: T("08:00"),
+    },
+    state: "active",
+    progressPct: 25,
+    specs: [{ slug: "onboarding-checklist", title: "Onboarding checklist" }],
+    items: { linked: 0, done: 0, inFlight: 0 },
+    createdAt: T("08:00"),
+    updatedAt: T("08:00"),
+    ...overrides,
+  }
+}
+
+/** The mock's three goals, as the seed enters them. */
+export function goalsFixture(): GoalView[] {
+  return [
+    goalFixture(),
+    goalFixture({
+      id: INTENT_IDS.goalCheckout,
+      name: "Fewer checkout drop-offs",
+      metric: {
+        label: "Checkout completion",
+        unit: "%",
+        baseline: 93.5,
+        target: 96,
+        source: "founder",
+        current: 94.2,
+        currentAt: T("08:00"),
+      },
+      progressPct: 28,
+      specs: [{ slug: "checkout-summary", title: "Checkout summary" }],
+    }),
+    goalFixture({
+      id: INTENT_IDS.goalBilling,
+      name: "Self-serve billing",
+      metric: {
+        label: "Billing tickets per week",
+        unit: "tickets",
+        baseline: 14,
+        target: 5,
+        source: "founder",
+        current: 12,
+        currentAt: T("08:00"),
+      },
+      progressPct: 22,
+      specs: [],
+    }),
+  ]
+}
+
+const checklistFields = (): NonNullable<SpecDetail["fields"]> => ({
+  outcome: "A new workspace sees a short checklist on first load and finishes setup without help.",
+  outOfScope: ["Email nudges", "Admin-configurable steps"],
+  riskTier: 2,
+  riskNote: "Core journey. Merge stays a founder approval.",
+  checks: [
+    { key: "first-load", text: "A new workspace sees the checklist on first load", method: "e2e" },
+    {
+      key: "live-progress",
+      text: "Completing a step updates the progress bar without a reload",
+      method: "e2e",
+    },
+    {
+      key: "dismiss",
+      text: "The checklist can be dismissed and does not come back",
+      method: "e2e",
+    },
+    {
+      key: "activation",
+      text: "Activation within 7 days reaches 50%",
+      method: "metric",
+      detail: "14 days",
+    },
+  ],
+  steps: [
+    { key: "design", text: "Finish the checklist design (v4)", role: "design agent" },
+    {
+      key: "build",
+      text: "Build the checklist component",
+      role: "builder",
+      detail: "about 2 attempts",
+    },
+    { key: "e2e", text: "Add e2e tests for the three acceptance checks", role: "builder" },
+    { key: "event", text: "Add an activation event", role: "builder" },
+    { key: "verify", text: "Check activation after 14 days", role: "verifier" },
+  ],
+})
+
+const checkoutFields = (): NonNullable<SpecDetail["fields"]> => ({
+  outcome: "The order summary shows the total, tax and delivery before the customer pays.",
+  outOfScope: [],
+  riskTier: 1,
+  riskNote: "Touches what a customer is charged. Every change is a founder approval.",
+  checks: [
+    { key: "totals", text: "The summary total equals the amount charged", method: "e2e" },
+    {
+      key: "completion",
+      text: "Checkout completion reaches 96%",
+      method: "metric",
+      detail: "14 days",
+    },
+  ],
+  steps: [
+    { key: "build", text: "Build the order summary", role: "builder" },
+    { key: "e2e", text: "Add e2e tests for the totals", role: "builder" },
+    { key: "verify", text: "Check completion after 14 days", role: "verifier" },
+  ],
+})
+
+/** The checklist spec: readable, version 1, five planned steps, no item made yet. */
+export function specFixture(overrides: Partial<SpecDetail> = {}): SpecDetail {
+  const fields = checklistFields()
+  return {
+    id: INTENT_IDS.specChecklist,
+    slug: "onboarding-checklist",
+    title: "Onboarding checklist",
+    goal: { id: INTENT_IDS.goalActivation, name: "Onboarding activation" },
+    repo: "acme/web",
+    version: 1,
+    refinedByAgent: false,
+    readable: true,
+    fields,
+    steps: fields.steps.map((step) => ({ ...step, item: null })),
+    removedLinks: [],
+    itemsCreated: 0,
+    itemsPlanned: 5,
+    refinement: null,
+    createdAt: T("08:00"),
+    ...overrides,
+  }
+}
+
+export function specsFixture(): SpecDetail[] {
+  const fields = checkoutFields()
+  return [
+    specFixture(),
+    specFixture({
+      id: INTENT_IDS.specCheckout,
+      slug: "checkout-summary",
+      title: "Checkout summary",
+      goal: { id: INTENT_IDS.goalCheckout, name: "Fewer checkout drop-offs" },
+      fields,
+      steps: fields.steps.map((step) => ({ ...step, item: null })),
+      itemsPlanned: 3,
+    }),
+  ]
+}
+
+/** The checklist as svg at version `n` (the seed's own): the bar grows with the version. */
+export const checklistSvg = (n: number): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img">` +
+  `<title>Onboarding checklist</title>` +
+  `<rect width="400" height="300" fill="black"/>` +
+  `<rect x="40" y="40" width="320" height="${8 + 4 * n}" fill="gray"/>` +
+  `<rect x="40" y="40" width="${80 * n}" height="${8 + 4 * n}" fill="teal"/>` +
+  `<text x="40" y="120" fill="white" font-size="16">Step ${n} of 4: Invite your team</text>` +
+  `</svg>`
+export const NOTES_HTML =
+  "<html><body><h1>Onboarding notes</h1><p>First pass at the first-run copy.</p></body></html>"
+const bytes = (text: string) => new TextEncoder().encode(text).length
+
+export function commentFixture(overrides: Partial<CommentView> = {}): CommentView {
+  return {
+    id: DESIGN_IDS.comments[0],
+    number: 1,
+    versionNumber: 1,
+    anchor: { x: 20, y: 30 },
+    body: "Make the progress bar thicker.",
+    author: "person",
+    state: "resolved",
+    resolvedInVersion: 2,
+    replies: [
+      {
+        id: DESIGN_IDS.replies[0],
+        body: "The bar is 12 px tall in v2.",
+        author: "agent",
+        inVersion: 2,
+        asksFounder: false,
+        createdAt: T("08:40"),
+      },
+    ],
+    createdAt: T("08:10"),
+    ...overrides,
+  }
+}
+
+/** One version as get_design lists it (no file bytes). */
+export function designVersionView(overrides: Partial<DesignVersion> = {}): DesignVersion {
+  return {
+    number: 3,
+    branch: "agent/design-onboarding-checklist-v3",
+    headSha: DESIGN_SHAS.checklist.v3,
+    summary: "A dismiss link and the teal for finished steps.",
+    createdAt: T("09:00"),
+    sizeBytes: bytes(checklistSvg(3)),
+    hasContent: true,
+    pullRequest: {
+      number: DESIGN_PR_NUMBER,
+      url: `https://github.com/acme/web/pull/${DESIGN_PR_NUMBER}`,
+      state: "open",
+      mergedAt: null,
+      headSha: DESIGN_SHAS.checklist.v3,
+    },
+    moved: false,
+    accepted: null,
+    ...overrides,
+  }
+}
+
+/** A version with its file, as get_design_version answers it (the checklist's v3 by default). */
+export function designVersionFixture(
+  overrides: Partial<DesignVersionDetail> = {},
+): DesignVersionDetail {
+  return {
+    ...designVersionView(),
+    contentType: "image/svg+xml",
+    content: checklistSvg(3),
+    ...overrides,
+  }
+}
+
+/** The checklist design (svg, v1 to v3, five comments, the open pull request on v3) by default. */
+export function designFixture(overrides: Partial<DesignDetail> = {}): DesignDetail {
+  return { ...(designsFixture()[0] as DesignDetail), ...overrides }
+}
+
+/** The seed's two designs: the svg checklist and the html notes. */
+export function designsFixture(): DesignDetail[] {
+  const comments: CommentView[] = [
+    commentFixture(),
+    commentFixture({
+      id: DESIGN_IDS.comments[1],
+      number: 2,
+      anchor: { x: 60, y: 15 },
+      body: "The step labels are too small.",
+      replies: [
+        {
+          id: DESIGN_IDS.replies[1],
+          body: "The labels are 16 px in v2.",
+          author: "agent",
+          inVersion: 2,
+          asksFounder: false,
+          createdAt: T("08:41"),
+        },
+      ],
+      createdAt: T("08:11"),
+    }),
+    commentFixture({
+      id: DESIGN_IDS.comments[2],
+      number: 3,
+      versionNumber: 2,
+      anchor: { x: 45, y: 70 },
+      body: "Add a way to dismiss the checklist.",
+      resolvedInVersion: 3,
+      replies: [
+        {
+          id: DESIGN_IDS.replies[2],
+          body: "There is a dismiss link under the list in v3.",
+          author: "agent",
+          inVersion: 3,
+          asksFounder: false,
+          createdAt: T("08:50"),
+        },
+      ],
+      createdAt: T("08:45"),
+    }),
+    commentFixture({
+      id: DESIGN_IDS.comments[3],
+      number: 4,
+      versionNumber: 2,
+      anchor: { x: 80, y: 80 },
+      body: "Use the brand teal for a finished step.",
+      resolvedInVersion: 3,
+      replies: [
+        {
+          id: DESIGN_IDS.replies[3],
+          body: "Finished steps use the brand teal in v3.",
+          author: "agent",
+          inVersion: 3,
+          asksFounder: false,
+          createdAt: T("08:51"),
+        },
+      ],
+      createdAt: T("08:46"),
+    }),
+    commentFixture({
+      id: DESIGN_IDS.comments[4],
+      number: 5,
+      versionNumber: 2,
+      anchor: { x: 50, y: 50 },
+      body: "Should the checklist come back after a week away?",
+      state: "waiting_for_you",
+      resolvedInVersion: null,
+      replies: [
+        {
+          id: DESIGN_IDS.replies[4],
+          body: "It stays hidden once dismissed. Do you want it back after a week of no activity?",
+          author: "agent",
+          inVersion: null,
+          asksFounder: true,
+          createdAt: T("08:52"),
+        },
+      ],
+      createdAt: T("08:47"),
+    }),
+  ]
+  const noPr = { pullRequest: null } as const
+  return [
+    {
+      id: DESIGN_IDS.checklist,
+      slug: "onboarding-checklist",
+      name: "Onboarding checklist",
+      path: "design/onboarding-checklist.svg",
+      status: { state: "in_review", label: "v3 in review · 1 open", tone: "amber" },
+      openComments: 1,
+      newestVersion: 3,
+      repo: "acme/web",
+      extension: "svg",
+      brief: "A short checklist for a new workspace's first run: four steps and a progress bar.",
+      specSlug: "onboarding-checklist",
+      versions: [
+        designVersionView({
+          number: 1,
+          branch: "agent/design-onboarding-checklist-v1",
+          headSha: DESIGN_SHAS.checklist.v1,
+          summary: "First draft: the four steps and a thin bar.",
+          createdAt: T("08:05"),
+          sizeBytes: bytes(checklistSvg(1)),
+          ...noPr,
+        }),
+        designVersionView({
+          number: 2,
+          branch: "agent/design-onboarding-checklist-v2",
+          headSha: DESIGN_SHAS.checklist.v2,
+          summary: "A thicker bar and larger labels.",
+          createdAt: T("08:30"),
+          sizeBytes: bytes(checklistSvg(2)),
+          ...noPr,
+        }),
+        designVersionView(),
+      ],
+      comments,
+      counts: { open: 1, resolved: 4 },
+    },
+    {
+      id: DESIGN_IDS.notes,
+      slug: "onboarding-notes",
+      name: "Onboarding notes",
+      path: "design/onboarding-notes.html",
+      status: { state: "in_review", label: "v2 in review", tone: "amber" },
+      openComments: 0,
+      newestVersion: 2,
+      repo: "acme/web",
+      extension: "html",
+      brief: "The first-run copy, as notes.",
+      specSlug: null,
+      versions: [
+        designVersionView({
+          number: 1,
+          branch: "agent/design-onboarding-notes-v1",
+          headSha: DESIGN_SHAS.notes.v1,
+          summary: "First pass at the copy.",
+          createdAt: T("07:30"),
+          sizeBytes: bytes(NOTES_HTML),
+          ...noPr,
+        }),
+        designVersionView({
+          number: 2,
+          branch: "agent/design-onboarding-notes-v2",
+          headSha: DESIGN_SHAS.notes.v2,
+          summary: "A second pass; the file is too big to store.",
+          createdAt: T("07:45"),
+          sizeBytes: 0,
+          hasContent: false,
+          ...noPr,
+        }),
+      ],
+      comments: [],
+      counts: { open: 0, resolved: 0 },
+    },
+  ]
+}
+
+/** The stored file of each version, by design id and number: null is a version with no snapshot. */
+export function designFilesFixture(): Record<string, Record<number, string | null>> {
+  return {
+    [DESIGN_IDS.checklist]: { 1: checklistSvg(1), 2: checklistSvg(2), 3: checklistSvg(3) },
+    [DESIGN_IDS.notes]: { 1: NOTES_HTML, 2: null },
+  }
 }

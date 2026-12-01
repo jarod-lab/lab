@@ -351,6 +351,28 @@ describe("get_factory_status (PGlite)", () => {
     expect(tools.map((t) => t.name)).toContain("get_factory_status")
     await client.close()
   })
+
+  it("OpenAPI says both intent counts are non-negative, as the web fake's strict shape does", async () => {
+    const doc = await (await hq.app.request(`${BASE}/openapi.json`)).json()
+    const text = JSON.stringify(doc)
+    const at = text.indexOf("specsAwaitingItems")
+    expect(at).toBeGreaterThan(-1)
+    // find the intent object schema: both counts carry a minimum of 0
+    const find = (node: unknown): unknown => {
+      if (node && typeof node === "object") {
+        const props = (node as { properties?: Record<string, unknown> }).properties
+        if (props && "specsAwaitingItems" in props && "activeGoals" in props) return props
+        for (const v of Object.values(node)) {
+          const hit = find(v)
+          if (hit) return hit
+        }
+      }
+      return undefined
+    }
+    const props = find(doc) as Record<string, { minimum?: number }> | undefined
+    expect(props?.activeGoals?.minimum).toBe(0)
+    expect(props?.specsAwaitingItems?.minimum).toBe(0)
+  })
 })
 
 // An hq deployed before step 05 has no work tables: the older screens must keep working.

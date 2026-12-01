@@ -55,10 +55,11 @@ export function statusOperations({ db, now }: HqDeps) {
         .describe("The kill switch; get_autonomy_policy says who paused and when"),
       intent: z
         .object({
-          activeGoals: z.number().int().describe("Goals whose state is active"),
+          activeGoals: z.number().int().nonnegative().describe("Goals whose state is active"),
           specsAwaitingItems: z
             .number()
             .int()
+            .nonnegative()
             .describe("Specs of an active goal whose newest body has a step with no item yet"),
           pickup: z
             .enum(["dispatch", "ask"])

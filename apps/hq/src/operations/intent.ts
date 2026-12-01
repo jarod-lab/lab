@@ -369,7 +369,9 @@ export function intentOperations(deps: HqDeps) {
     summary: "Ask the agent to refine a spec (a founder's decision)",
     description:
       "Records a request, against the spec's newest version, with optional instructions. It " +
-      "writes no version and starts nothing: the agent picks the request up with " +
+      "writes no version and starts nothing: in ask mode (get_factory_status.intent.pickup) " +
+      "nothing picks the request up until a founder starts the agent's session, and that " +
+      "pickup is not built yet. A session that does run lists requests with " +
       "list_spec_refinements and answers with propose_spec_refinement, an ordinary pending " +
       "proposal that a founder approves or rejects in Approvals. CONFLICT while the spec has a " +
       "request that is still requested. " +
@@ -429,8 +431,9 @@ export function intentOperations(deps: HqDeps) {
     path: "/v1/spec-refinements",
     summary: "List the spec refinements a founder asked for",
     description:
-      "Returns the refinement requests with this status (default requested), oldest first, at " +
-      "most 100: the spec, the version the request was made against and the founder's " +
+      "Returns the refinement requests with this status (default requested), at most 100: " +
+      "the requested ones oldest first (the order to answer them), any other status newest " +
+      "first. Each has the spec, the version the request was made against and the founder's " +
       "instructions. Answer a requested one with propose_spec_refinement. " +
       UNTRUSTED,
     permissions: { hq_entry: ["read"] },

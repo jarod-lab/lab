@@ -560,9 +560,9 @@ describe("the design operations (real Postgres via PGlite)", () => {
         author: { type: "agent", id: "someone" },
         authorId: "someone",
       })
-      expect([200, 400]).toContain(fake.status)
+      expect(fake.status).toBe(200)
       const stored = (await hq.db.execute(
-        sql`select author_type, author_id from "hq"."design_comments" order by number desc limit 1`,
+        sql`select author_type, author_id from "hq"."design_comments" where number = 2`,
       )) as { rows: { author_type: string; author_id: string }[] }
       expect(stored.rows[0]).toEqual({ author_type: "person", author_id: founder.userId })
     })
@@ -1079,6 +1079,7 @@ describe("the design operations (real Postgres via PGlite)", () => {
       const designId = await makeDesign()
       // 66 666 three-byte characters are 199 998 bytes; 66 667 are 200 001
       expect(await record(designId, 1, SHA_A, { content: "€".repeat(66_666) })).toBe(1)
+      expect((await read(designId)).versions[0].sizeBytes).toBe(199_998)
       tick()
       const over = await asAgent(
         "POST",

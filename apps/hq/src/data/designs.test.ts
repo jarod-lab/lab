@@ -974,6 +974,19 @@ describe("design data layer (in-process Postgres)", () => {
     expect(await designWaitingCount(db, at(60))).toBe(1)
   })
 
+  it("designWaitingCount still counts a design whose pull request was closed", async () => {
+    await seedDesign(1, "closed-pr")
+    await seedDesign(1, "open-pr")
+    expect(await designWaitingCount(db, at(60))).toBe(2)
+    await recordDesignPullRequest(db, {
+      branch: branch(1, "closed-pr"),
+      number: 61,
+      state: "closed",
+      now: at(30),
+    })
+    expect(await designWaitingCount(db, at(60))).toBe(2)
+  })
+
   const merge = (n: number, number_ = 40 + n, now = at(35)) =>
     recordDesignPullRequest(db, { branch: branch(n), number: number_, state: "merged", now })
 

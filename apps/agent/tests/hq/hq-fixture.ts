@@ -42,6 +42,8 @@ type Call = (method: "GET" | "POST", path: string, body?: unknown) => Promise<Hq
 export interface HqFixture {
   /** The agent's client, on the agent's key. */
   client: HqClient
+  /** The agent's key, for a second client of a test's own (one that spies on the requests). */
+  apiKey: string
   /** The fetch behind the client: an in-process hq. */
   fetch: typeof fetch
   /** Calls hq as the agent's key (for what the client has no method for, and for refusals). */
@@ -78,6 +80,7 @@ export async function createHqFixture(): Promise<HqFixture> {
     }
   return {
     client,
+    apiKey: key,
     fetch: inProcess,
     asAgent: as({ key }),
     asFounder: as({ cookie: person.cookie }),

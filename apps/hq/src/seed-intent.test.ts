@@ -181,14 +181,30 @@ describe("seed-intent.mjs", () => {
     expect(checklist.comments.map((c) => c.state)).toEqual([
       "resolved",
       "resolved",
-      "resolved",
-      "resolved",
       "waiting_for_you",
+      "resolved",
+      "resolved",
+    ])
+    // the mock's five anchors, snapped to the 5 percent grid, and its "Resolved in v3"
+    expect(checklist.comments.map((c) => [c.anchor?.x, c.anchor?.y])).toEqual([
+      [90, 10],
+      [95, 20],
+      [95, 70],
+      [5, 95],
+      [5, 45],
+    ])
+    expect(checklist.comments.map((c) => c.resolvedInVersion)).toEqual([3, 3, null, 3, 3])
+    expect(checklist.comments.map((c) => c.body)).toEqual([
+      "The title is too long. Can it fit on one line at this width?",
+      "Progress should be a bar, not only text.",
+      'Why do "Set autonomy level" and "Run your first fix" look like every other row?',
+      "The button should say what happens next.",
+      "Checkbox contrast is too low.",
     ])
     expect(checklist.counts).toEqual({ open: 1, resolved: 4 })
     expect(checklist.comments.every((c) => c.author === "person")).toBe(true)
     expect(checklist.comments.every((c) => c.anchor !== null)).toBe(true)
-    expect(checklist.comments[4]?.replies.at(-1)).toMatchObject({
+    expect(checklist.comments[2]?.replies.at(-1)).toMatchObject({
       author: "agent",
       asksFounder: true,
     })

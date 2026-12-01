@@ -184,7 +184,7 @@ describe("the intent and design methods of the hq client", () => {
       anchor: { x: 10, y: 20 },
       versionNumber: 3,
     })
-    await client.resolveDesignComment({ commentId: DESIGN_IDS.comments[4], resolved: true })
+    await client.resolveDesignComment({ commentId: DESIGN_IDS.comments[2], resolved: true })
     await client.acceptDesignVersion({
       designId: DESIGN_IDS.checklist,
       versionNumber: 3,
@@ -234,7 +234,7 @@ describe("the intent and design methods of the hq client", () => {
         `/v1/designs/${DESIGN_IDS.checklist}/comments`,
         { body: "Wider.", anchor: { x: 10, y: 20 }, versionNumber: 3 },
       ],
-      [`/v1/design-comments/${DESIGN_IDS.comments[4]}/resolution`, { resolved: true }],
+      [`/v1/design-comments/${DESIGN_IDS.comments[2]}/resolution`, { resolved: true }],
       [
         `/v1/designs/${DESIGN_IDS.checklist}/accept`,
         { versionNumber: 3, headSha: DESIGN_SHAS.checklist.v3 },
@@ -257,7 +257,7 @@ describe("the intent and design methods of the hq client", () => {
     const reply = await client.commentOnDesign({
       designId: DESIGN_IDS.checklist,
       body: "Yes, bring it back after a week.",
-      replyToCommentId: DESIGN_IDS.comments[4],
+      replyToCommentId: DESIGN_IDS.comments[2],
     })
     expect(reply).toMatchObject({ commentId: null, number: null })
     expect(reply.replyId).toMatch(/^[0-9a-f-]{36}$/)
@@ -265,12 +265,12 @@ describe("the intent and design methods of the hq client", () => {
     expect(post?.path).toBe(`/v1/designs/${DESIGN_IDS.checklist}/comments`)
     expect(post?.body).toEqual({
       body: "Yes, bring it back after a week.",
-      replyToCommentId: DESIGN_IDS.comments[4],
+      replyToCommentId: DESIGN_IDS.comments[2],
     })
     expect(hq.sent.some((s) => s.path.includes("/replies"))).toBe(false)
     // the reply is the founder's own words, in the thread, and it reopens the design for the agent
     const design = hq.state.designs.find((d) => d.id === DESIGN_IDS.checklist)
-    const thread = design?.comments.find((c) => c.id === DESIGN_IDS.comments[4])
+    const thread = design?.comments.find((c) => c.id === DESIGN_IDS.comments[2])
     expect(thread?.replies.at(-1)).toMatchObject({
       body: "Yes, bring it back after a week.",
       author: "person",
@@ -491,7 +491,7 @@ describe("the intent and design methods of the hq client", () => {
     expect(design.counts).toEqual({ open: 2, resolved: 4 })
     expect(design.status).toMatchObject({ state: "drafting", tone: "blue" })
     expect((await client.getFactoryStatus()).designs?.waitingForYou).toBe(1)
-    await client.resolveDesignComment({ commentId: DESIGN_IDS.comments[4], resolved: true })
+    await client.resolveDesignComment({ commentId: DESIGN_IDS.comments[2], resolved: true })
     expect((await client.getDesign("onboarding-checklist")).counts).toEqual({
       open: 1,
       resolved: 5,

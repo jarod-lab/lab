@@ -3,8 +3,9 @@
 // 94.2; billing 14 to 5, now 12), its two specs on the first two goals, and TWO designs.
 //
 // `onboarding-checklist` has the extension svg (a named departure from the mock's .html: pins work on
-// svg only), versions v1 to v3, five comments (four resolved, one waiting for the founder) and the
-// recorded open pull request on v3. `onboarding-notes` has the extension html, one version with its
+// svg only), versions v1 to v3, the mock's five comments (pinned at its anchors snapped to the 5
+// percent grid; four resolved in v3, the third waiting for the founder) and the recorded open pull
+// request on v3. `onboarding-notes` has the extension html, one version with its
 // file and a second with `content: null`, so the screen shows an svg image with pins, an html file
 // as text, and a version with no file to show.
 //
@@ -162,15 +163,52 @@ const branchOf = (slug, n) => `${BRANCH_PREFIX}design-${slug}-v${n}`
 /** A head sha: 40 hex characters, `seed` repeated. */
 const sha = (seed) => seed.repeat(20)
 
-/** The checklist as svg: the bar and its fill grow with the version, so each version differs. */
-export const checklistSvg = (n) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img">` +
-  `<title>Onboarding checklist</title>` +
-  `<rect width="400" height="300" fill="black"/>` +
-  `<rect x="40" y="40" width="320" height="${8 + 4 * n}" fill="gray"/>` +
-  `<rect x="40" y="40" width="${80 * n}" height="${8 + 4 * n}" fill="teal"/>` +
-  `<text x="40" y="120" fill="white" font-size="16">Step ${n} of 4: Invite your team</text>` +
-  `</svg>`
+/**
+ * The checklist as svg, drawn as the mock's "Finish setup" card. v1 and v2 carry what the founder's
+ * five comments ask about (a long title, a count without a bar, rows that look alike, a button that
+ * names nothing, low contrast boxes); v3 is the answer. Static markup: no script, no handler.
+ */
+export const checklistSvg = (n) => {
+  const done = n === 3
+  const rows = [
+    ["Connect your repository", 1],
+    ["Add your Sentry project", 1],
+    ["Invite a teammate", 0],
+    ["Set autonomy level", 0],
+    ["Run your first fix", 0],
+  ]
+  const rowSvg = rows
+    .map(([label, ticked], i) => {
+      const y = 110 + i * 52
+      const strong = done && i >= 3
+      const fill = ticked ? "gainsboro" : "white"
+      const edge = strong ? "royalblue" : ticked ? "gainsboro" : "lightgray"
+      const box = ticked ? "royalblue" : done ? "slategray" : "silver"
+      return (
+        `<rect x="24" y="${y}" width="352" height="44" rx="10" fill="${fill}" stroke="${edge}"/>` +
+        `<rect x="40" y="${y + 13}" width="18" height="18" rx="5" fill="${ticked ? "royalblue" : "none"}" stroke="${box}" stroke-width="2"/>` +
+        `<text x="70" y="${y + 27}" font-family="sans-serif" font-size="14" font-weight="${strong ? 600 : 400}" fill="${ticked ? "dimgray" : "darkslategray"}">${label}</text>`
+      )
+    })
+    .join("\n")
+  const progress = done
+    ? `<rect x="24" y="72" width="296" height="4" rx="2" fill="lightgray"/>\n` +
+      `<rect x="24" y="72" width="118" height="4" rx="2" fill="royalblue"/>\n` +
+      `<text x="332" y="78" font-family="sans-serif" font-size="12" fill="dimgray">2 of 5</text>`
+    : `<text x="24" y="82" font-family="sans-serif" font-size="12" fill="dimgray">2 of 5 steps done</text>`
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 440" role="img">`,
+    `<title>Onboarding checklist</title>`,
+    `<desc>Version ${n}</desc>`,
+    `<rect width="400" height="440" rx="14" fill="whitesmoke"/>`,
+    `<text x="24" y="50" font-family="sans-serif" font-size="20" font-weight="600" fill="darkslategray">${done ? "Finish setup" : "Finish setting up your workspace today"}</text>`,
+    progress,
+    rowSvg,
+    `<rect x="24" y="380" width="352" height="44" rx="10" fill="royalblue"/>`,
+    `<text x="200" y="407" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="600" fill="white">${done ? "Invite a teammate" : "Continue"}</text>`,
+    `</svg>`,
+  ].join("\n")
+}
 
 export const NOTES_HTML =
   "<html><body><h1>Onboarding notes</h1><p>First pass at the first-run copy.</p></body></html>"
@@ -181,7 +219,7 @@ export const DESIGNS = [
     slug: "onboarding-checklist",
     name: "Onboarding checklist",
     extension: "svg",
-    brief: "A short checklist for a new workspace's first run: four steps and a progress bar.",
+    brief: "A short checklist for a new workspace's first run: five steps and a progress bar.",
     specSlug: "onboarding-checklist",
   },
   {
@@ -314,45 +352,66 @@ export async function seedIntent({
       designId,
       checklist.slug,
       1,
-      "First draft: the four steps and a thin bar.",
+      "First draft: the five steps and a count.",
       checklistSvg(1),
       "a1",
     )
-    const c1 = await pin(designId, 1, 20, 30, "Make the progress bar thicker.")
-    const c2 = await pin(designId, 1, 60, 15, "The step labels are too small.")
     await record(
       designId,
       checklist.slug,
       2,
-      "A thicker bar and larger labels.",
+      "Labels and spacing tightened.",
       checklistSvg(2),
       "b2",
     )
-    await answer(c1.commentId, "The bar is 12 px tall in v2.", { inVersion: 2, resolves: true })
-    await answer(c2.commentId, "The labels are 16 px in v2.", { inVersion: 2, resolves: true })
-    const c3 = await pin(designId, 2, 45, 70, "Add a way to dismiss the checklist.")
-    const c4 = await pin(designId, 2, 80, 80, "Use the brand teal for a finished step.")
-    const c5 = await pin(designId, 2, 50, 50, "Should the checklist come back after a week away?")
+    // The founder reviews v2 and pins five comments, on the mock's anchors (the 5 percent grid).
+    // Every pin comes before v3: a comment after the newest version reads "agent drafting v4".
+    const c1 = await pin(
+      designId,
+      2,
+      90,
+      10,
+      "The title is too long. Can it fit on one line at this width?",
+    )
+    const c2 = await pin(designId, 2, 95, 20, "Progress should be a bar, not only text.")
+    const c3 = await pin(
+      designId,
+      2,
+      95,
+      70,
+      'Why do "Set autonomy level" and "Run your first fix" look like every other row?',
+    )
+    const c4 = await pin(designId, 2, 5, 95, "The button should say what happens next.")
+    const c5 = await pin(designId, 2, 5, 45, "Checkbox contrast is too low.")
     await record(
       designId,
       checklist.slug,
       3,
-      "A dismiss link and the teal for finished steps.",
+      "Shorter title, a progress bar, stronger rows and a named button.",
       checklistSvg(3),
       "c3",
     )
-    await answer(c3.commentId, "There is a dismiss link under the list in v3.", {
+    await answer(c1.commentId, 'Shortened to "Finish setup". Fixed in v3.', {
       inVersion: 3,
       resolves: true,
     })
-    await answer(c4.commentId, "Finished steps use the brand teal in v3.", {
+    await answer(c2.commentId, "Added a 4 px bar and kept the count beside it. Fixed in v3.", {
+      inVersion: 3,
+      resolves: true,
+    })
+    await answer(
+      c3.commentId,
+      'They matter most, so v3 gives them a stronger border and weight. Should they also move above "Invite a teammate"?',
+      { inVersion: 3, asksFounder: true },
+    )
+    await answer(c4.commentId, 'It now names the next step, "Invite a teammate". Fixed in v3.', {
       inVersion: 3,
       resolves: true,
     })
     await answer(
       c5.commentId,
-      "It stays hidden once dismissed. Do you want it back after a week of no activity?",
-      { asksFounder: true },
+      "Raised the checkbox border to 4.5:1 against the row. Fixed in v3.",
+      { inVersion: 3, resolves: true },
     )
     await post("/v1/design-pull-requests", {
       branch: branchOf(checklist.slug, 3),

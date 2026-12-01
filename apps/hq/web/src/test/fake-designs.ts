@@ -18,6 +18,7 @@ import {
 } from "../../../src/operations/design-schemas"
 import { text } from "../../../src/operations/intent-schemas"
 import type { CommentView, DesignDetail, DesignVersion } from "../api/schemas"
+import { waitsForFounder } from "../lib/design-waiting"
 import {
   acceptedReplySchema,
   commentedReplySchema,
@@ -80,9 +81,12 @@ export const acceptedStrict = strictOf(acceptedReplySchema)
 
 const CONTENT_TYPES = { html: "text/html", svg: "image/svg+xml", md: "text/markdown" } as const
 
-/** The count get_factory_status carries for designs: those whose derived state is `in_review`. */
+/**
+ * The count get_factory_status carries for designs: the ones that wait for the founder, by hq's own
+ * rule (`waitsForFounder`: in review, except a newest version merged and never accepted).
+ */
 export const designsWaitingOf = (designs: readonly DesignDetail[]): number =>
-  designs.filter((d) => d.status.state === "in_review").length
+  designs.filter(waitsForFounder).length
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/

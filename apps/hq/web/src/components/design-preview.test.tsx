@@ -109,6 +109,17 @@ describe("DesignPreview as an image (svg)", () => {
     expect(props.onPlace).not.toHaveBeenCalled()
   })
 
+  it("says why Enter and Space place no pin: the button is described by that text", () => {
+    const { view } = show()
+    const place = view.getByRole("button", { name: "Place a pin" })
+    const ids = (place.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean)
+    expect(ids).toHaveLength(1)
+    const help = view.container.querySelector(`[id="${ids[0]}"]`)
+    expect(help?.textContent).toMatch(/click|tap/i)
+    expect(help?.textContent).toMatch(/Enter|Space|keyboard/i)
+    expect(help?.textContent).toMatch(/without a pin|no pin|unpinned/i)
+  })
+
   it("keeps the pins out of the place-a-pin button (no button inside a button)", () => {
     const { view } = show()
     const place = view.getByRole("button", { name: "Place a pin" })
@@ -179,6 +190,13 @@ describe("DesignPreview as an image (svg)", () => {
 })
 
 describe("DesignPreview as text (md and html)", () => {
+  it("names the scrollable source as a labelled region, so the keyboard stop is not a bare tab stop", () => {
+    const { view } = show({ mode: "text", content: "# Notes" })
+    const region = view.getByRole("region", { name: "Source of Onboarding checklist v3" })
+    expect(region.getAttribute("tabindex")).toBe("0")
+    expect(region.querySelector("pre")?.textContent).toBe("# Notes")
+  })
+
   it("shows the bytes in a pre, as source, with the file's markup literal and nothing active", () => {
     const { view } = show({ mode: "text", content: HOSTILE })
     const pre = view.container.querySelector("pre") as HTMLElement
@@ -200,8 +218,11 @@ describe("DesignPreview as text (md and html)", () => {
     const pre = view.container.querySelector("pre") as HTMLElement
     expect(pre.className).toContain("whitespace-pre-wrap")
     expect(pre.className).toContain("wrap-anywhere")
-    expect(pre.className).toContain("max-h-")
-    expect(pre.className).toContain("overflow-auto")
+    // the scroll box is the labelled region around the <pre>
+    const box = pre.parentElement as HTMLElement
+    expect(box.getAttribute("aria-label")).toMatch(/^Source of /)
+    expect(box.className).toContain("max-h-")
+    expect(box.className).toContain("overflow-auto")
   })
 
   it("shows the md as source too, and never renders the markdown", () => {

@@ -652,6 +652,21 @@ describe("the fake of hq is as strict as hq", () => {
     expect(faked.parsed.every(Boolean)).toBe(true)
     expect(faked.keys).toEqual(real.keys)
     expect(faked.kinds).toEqual(real.kinds)
+    // The refusal's words are the founder's to read: message and hint match, not only the code.
+    const words = async (send: typeof fetch, proposalId: string) => {
+      const res = await send(`${BASE}/v1/proposals/${proposalId}/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision: "approve" }),
+      })
+      expect(res.status).toBe(400)
+      const { error } = (await res.json()) as { error: { message: string; hint?: string } }
+      return { message: error.message, hint: error.hint }
+    }
+    const realWords = await words(harnessFetch(hq.app, cookie), id)
+    const fakeWords = await words(fake.fetch, "spec-bad")
+    expect(realWords.message.length).toBeGreaterThan(0)
+    expect(fakeWords).toEqual(realWords)
     const pending = await hq.db.select().from(proposals).where(sql`id = ${id}`)
     expect(pending[0]?.status).toBe("pending")
     expect(fake.state.proposals[0]?.status).toBe("pending")

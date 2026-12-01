@@ -227,6 +227,29 @@ describe("goals (real Postgres via PGlite)", () => {
     expect(read.values[1]?.note).toBe("first")
   })
 
+  it("two values entered at the same instant read the one with the higher id, in whatever order they were written", async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
+    const row = (goalId: string, n: number, value: number) => ({
+      id: id(n),
+      goalId,
+      value,
+      note: null,
+      enteredBy: founderId,
+      at: later(5),
+    })
+    const first = await createGoal(test.db, activation)
+    const second = await createGoal(test.db, { ...activation, name: "Second" })
+    // the higher id is written last on one goal and first on the other
+    await test.db.insert(goalValues).values(row(first.goalId, 1, 10))
+    await test.db.insert(goalValues).values(row(first.goalId, 2, 20))
+    await test.db.insert(goalValues).values(row(second.goalId, 4, 40))
+    await test.db.insert(goalValues).values(row(second.goalId, 3, 30))
+    expect((await getGoal(test.db, first.goalId)).goal.metric.current).toBe(20)
+    expect((await getGoal(test.db, second.goalId)).goal.metric.current).toBe(40)
+    const listed = await listGoals(test.db, {})
+    expect(listed.map((g) => g.metric.current).sort()).toEqual([20, 40])
+  })
+
   it("setGoalValue refuses a non-finite value and a bad note before the write, and an unknown goal", async () => {
     const { goalId } = await createGoal(test.db, activation)
     for (const value of [Number.NaN, Number.NEGATIVE_INFINITY]) {

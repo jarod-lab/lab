@@ -390,6 +390,25 @@ describe("create items from a spec (in-process Postgres)", () => {
       expect(await test.db.select().from(signals)).toHaveLength(1)
     })
 
+    it("createManualItem for a key recordSignal made first returns that item", async () => {
+      // The reverse of the test above: the signal is recorded first, then the step's item is asked for.
+      const first = await recordSignal(test.db, {
+        source: "manual",
+        externalId: `manual:${ref}`,
+        dedupeKey: `manual:${ref}`,
+        repo: "acme/web",
+        title: "A step",
+        summary: "Body",
+        recorder: { type: "founder", id: founderId },
+        now: later(1),
+      })
+      expect(first).toMatchObject({ outcome: "created" })
+      const made = await createManualItem(test.db, input({ ref }))
+      expect(made.itemId).toBe((first as { itemId: string }).itemId)
+      expect(await test.db.select().from(workItems)).toHaveLength(1)
+      expect(await test.db.select().from(signals)).toHaveLength(1)
+    })
+
     it("a different ref is a different item", async () => {
       const a = await createManualItem(test.db, input({ ref }))
       const b = await createManualItem(test.db, input({ ref: stepItemRef("spec-1", "other") }))

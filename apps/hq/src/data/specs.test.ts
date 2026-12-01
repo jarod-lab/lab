@@ -144,6 +144,21 @@ describe("specs (real Postgres via PGlite)", () => {
     expect((await rejection(resolveSpec(test.db, "pricing"))).code).toBe("NOT_FOUND")
   })
 
+  it("resolveSpec looks up the id first: a slug spelled like another spec's id never wins", async () => {
+    const wanted = "11111111-2222-4333-8444-555555555555"
+    // The spec whose SLUG is the id is written first, so an unordered `id or slug` scan meets it first.
+    const impostor = await make({ slug: wanted })
+    const real = await make({ slug: "real" })
+    await test.db.update(specs).set({ id: wanted }).where(eq(specs.id, real.specId))
+    expect((await resolveSpec(test.db, wanted)).slug).toBe("real")
+    // ... and the impostor is still found by its slug when no id matches
+    const bySlugOnly = await make({ slug: "22222222-2222-4333-8444-555555555555" })
+    expect((await resolveSpec(test.db, "22222222-2222-4333-8444-555555555555")).id).toBe(
+      bySlugOnly.specId,
+    )
+    expect(impostor.slug).toBe(wanted)
+  })
+
   it("repo Acme/Web is stored as acme/web", async () => {
     const { specId } = await make({ repo: "Acme/Web" })
     const [row] = await test.db.select().from(specs).where(eq(specs.id, specId))
@@ -278,6 +293,24 @@ describe("specs (real Postgres via PGlite)", () => {
       requestedAt: later(3),
       proposalId: null,
     })
+  })
+
+  it("specsAwaitingItems skips a spec whose newest body does not parse and does not fall back to an older one", async () => {
+    const spec = await make({ slug: "was-fine" })
+    expect(await specsAwaitingItems(test.db)).toBe(1)
+    const { entryId } = await resolveSpec(test.db, spec.specId)
+    await appendVersion(test.db, {
+      entryId,
+      version: 2,
+      title: "Hand edited",
+      body: mismatchedBody(),
+      source: null,
+      author: { type: "person", id: founderId },
+      runId: null,
+      now: later(1),
+    })
+    // version 1 still parses and has unlinked steps; the newest does not: the spec is not counted
+    expect(await specsAwaitingItems(test.db)).toBe(0)
   })
 
   it("specsAwaitingItems counts specs of active goals with an unlinked step and not a fully linked one", async () => {

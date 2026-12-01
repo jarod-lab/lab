@@ -19,7 +19,7 @@ import { listSpecsOfGoals } from "./specs"
 export const GOAL_NAME_MAX = 120
 export const METRIC_LABEL_MAX = 120
 export const METRIC_UNIT_MAX = 20
-export const VALUE_NOTE_MAX = 500
+export const VALUE_NOTE_MAX = 300
 
 export type MetricInput =
   | { source: "founder"; label: string; unit: string; baseline: number; target: number }

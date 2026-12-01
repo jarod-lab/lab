@@ -4,6 +4,11 @@ import {
   designPath as hqDesignPath,
   parseDesignBranch,
 } from "@lab/hq/src/design/constants"
+import {
+  CHECK_METHODS as HQ_CHECK_METHODS,
+  SPEC_LIMITS as HQ_SPEC_LIMITS,
+  STEP_ROLES as HQ_STEP_ROLES,
+} from "@lab/hq/src/intent/constants"
 import { specFieldsSchema as hqSpecFields } from "@lab/hq/src/intent/spec-body"
 import { describe, expect, test } from "vitest"
 import {
@@ -321,19 +326,12 @@ describe("the local SpecFields schema", () => {
 })
 
 describe("the local copies of hq's spec and design vocabulary", () => {
-  // hq's literals (apps/hq/src/intent/constants.ts: CHECK_METHODS, STEP_ROLES, SPEC_LIMITS), written
-  // out here because the agent never imports hq's source; a role or limit that hq changes fails here.
+  // Compared with hq's own exported constants (apps/hq/src/intent/constants.ts), so a role, method
+  // or limit that hq changes fails here.
   test("SPEC_CHECK_METHODS, SPEC_STEP_ROLES and SPEC_LIMITS equal hq's", () => {
-    expect([...SPEC_CHECK_METHODS]).toEqual(["e2e", "ci", "reviewer", "metric", "manual"])
-    expect([...SPEC_STEP_ROLES]).toEqual(["design agent", "builder", "verifier", "founder"])
-    expect({ ...SPEC_LIMITS }).toEqual({
-      checks: 12,
-      steps: 12,
-      outOfScope: 10,
-      outcome: 2000,
-      line: 200,
-      note: 300,
-    })
+    expect([...SPEC_CHECK_METHODS]).toEqual([...HQ_CHECK_METHODS])
+    expect([...SPEC_STEP_ROLES]).toEqual([...HQ_STEP_ROLES])
+    expect({ ...SPEC_LIMITS }).toEqual({ ...HQ_SPEC_LIMITS })
   })
 
   test("the extension getDesign accepts is exactly hq's DESIGN_EXTENSIONS", async () => {

@@ -73,14 +73,15 @@ describe("waitsForFounder", () => {
     expect(waitsForFounder(older)).toBe(true)
   })
 
-  it("a version accepted and merged is not 'merged without acceptance'", () => {
+  it("a design whose newest version was accepted and merged is accepted, and does not wait", () => {
     const accepted = withV3(
       {
         pullRequest: MERGED,
         accepted: { by: "user-1", at: "2026-11-17T09:30:00.000Z", headSha: "a".repeat(40) },
       },
-      { comments: [] },
+      // hq derives `accepted` for this state (design/status.ts), never `in_review`.
+      { comments: [], status: { state: "accepted", label: "accepted", tone: "teal" } },
     )
-    expect(waitsForFounder(accepted)).toBe(true)
+    expect(waitsForFounder(accepted)).toBe(false)
   })
 })

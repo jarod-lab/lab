@@ -159,6 +159,7 @@ describe("the Intent screen", () => {
     const hq = createFakeHq()
     const app = await renderApp({ path: SPEC_PATH, hq })
     const pane = within(await specPane(app))
+    const statusReadsBefore = reads(hq, "/v1/factory/status").length
     await app.user.click(pane.getByRole("button", { name: "Create 5 items" }))
     // Asked, not sent: and what the click does is said in words.
     expect(posts(hq)).toEqual([])
@@ -185,7 +186,9 @@ describe("the Intent screen", () => {
         within(await goalCard(app, "Onboarding activation")).getByText("1 spec · 5 items"),
       ).toBeTruthy(),
     )
-    expect(reads(hq, "/v1/work/board").length).toBeGreaterThanOrEqual(0)
+    await waitFor(() =>
+      expect(reads(hq, "/v1/factory/status").length).toBeGreaterThan(statusReadsBefore),
+    )
   })
 
   it("with four of five steps linked it reads '4 of 5 items created' and 'Create 1 item'", async () => {
@@ -229,7 +232,8 @@ describe("the Intent screen", () => {
     await app.user.click(pane.getByRole("button", { name: "Yes, create 5 items" }))
     const alert = await pane.findByRole("alert")
     expect(alert.textContent).toContain("hq had a problem")
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Nothing retries by itself: invalidating every query again still sends no second POST.
+    await app.queryClient.invalidateQueries()
     expect(posts(hq)).toHaveLength(1)
     // By hand, it can be asked again, and then it goes through.
     await app.user.click(pane.getByRole("button", { name: "Yes, create 5 items" }))
@@ -260,6 +264,21 @@ describe("the Intent screen", () => {
     const again = pane.getByRole("button", { name: "Ask the agent to refine" }) as HTMLButtonElement
     expect(again.disabled).toBe(true)
     expect(posts(hq)).toHaveLength(1)
+  })
+
+  it("a request waits with the dispatch wording when the status says pickup is dispatch", async () => {
+    const hq = createFakeHq()
+    hq.state.factoryStatus = {
+      ...hq.state.factoryStatus,
+      intent: { ...hq.state.factoryStatus.intent, pickup: "dispatch" },
+    } as typeof hq.state.factoryStatus
+    const app = await renderApp({ path: SPEC_PATH, hq })
+    const pane = within(await specPane(app))
+    await app.user.click(pane.getByRole("button", { name: "Ask the agent to refine" }))
+    await app.user.click(pane.getByRole("button", { name: "Send request" }))
+    const waiting = await pane.findByText(/Waiting for the agent\./)
+    expect(waiting.textContent).toContain("The agent picks it up on its next run.")
+    expect(waiting.textContent).not.toMatch(/until you start/i)
   })
 
   it("a refinement with no instructions sends none", async () => {
@@ -667,7 +686,7 @@ describe("the Intent screen", () => {
     await specPane(app)
     fireEvent.focus(window)
     fireEvent(window, new Event("visibilitychange"))
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await app.queryClient.invalidateQueries()
     expect(posts(hq)).toEqual([])
   })
 

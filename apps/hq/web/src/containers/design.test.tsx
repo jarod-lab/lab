@@ -389,7 +389,7 @@ describe("comments", () => {
     ).toBeNull()
   })
 
-  it("shows a hostile design name as text, in the heading and the file list", async () => {
+  it("shows a hostile design name as text in the heading", async () => {
     const hq = fakeWith((d) => [{ ...(d[0] as DesignDetail), name: HOSTILE }, ...d.slice(1)])
     const app = await renderApp({ path: "/app/designs/onboarding-checklist", hq })
     const main = await page(app, HOSTILE)

@@ -374,7 +374,7 @@ describe("the intent and design methods of the hq client", () => {
     expect(short.kind).toBe("bad-request")
   })
 
-  it("a 409 is HqError kind conflict and a 403 forbidden", async () => {
+  it("a 409 is conflict and a 403 forbidden", async () => {
     const hq = createFakeHq()
     const client = createHqClient({ fetch: hq.fetch })
     await client.acceptDesignVersion({

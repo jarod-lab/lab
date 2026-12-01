@@ -302,7 +302,8 @@ export function intentRoutes(env: Env) {
         "Its current value is computed from the linked items.",
       )
     }
-    // hq words each refusal by its field (data/goals.ts checkText), in the order it checks them.
+    // hq words each refusal by its field (data/goals.ts checkText); name, label and unit are checked in
+    // this order there too (the note is checked in setGoalValue, after the value).
     for (const [field, text] of [
       ["name", name],
       ["metric label", metric.label],

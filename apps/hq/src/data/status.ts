@@ -45,7 +45,8 @@ export interface FactoryStatusRow {
   intent: { activeGoals: number; specsAwaitingItems: number; pickup: "dispatch" | "ask" }
   /**
    * Designs with a version in review that a founder can act on (the approvals badge adds it).
-   * Excludes a design whose newest version was merged and never accepted, unless a thread waits
+   * Excludes a design whose newest version was merged without acceptance (never accepted,
+   * or its acceptance voided by a merge at another head), unless a thread waits
    * for a founder. Accepted limit: an in-review design with no pull request, a closed one or a
    * moved version still counts.
    */

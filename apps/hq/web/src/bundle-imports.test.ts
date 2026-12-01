@@ -40,9 +40,14 @@ const NODE = new Set(builtinModules.flatMap((m) => [m, `node:${m}`]))
 export const isNodeModule = (spec: string) =>
   spec.startsWith("node:") || NODE.has(spec) || NODE.has(spec.split("/")[0] as string)
 
-function walk(entry: string): { files: Map<string, string>; unresolved: string[] } {
+function walk(entry: string): {
+  files: Map<string, string>
+  unresolved: string[]
+  testImports: string[]
+} {
   const files = new Map<string, string>()
   const unresolved: string[] = []
+  const testImports: string[] = []
   const queue = [entry]
   while (queue.length > 0) {
     const file = queue.pop() as string
@@ -55,14 +60,17 @@ function walk(entry: string): { files: Map<string, string>; unresolved: string[]
       if (!next) {
         // an asset (a stylesheet) is no module of ours; anything else that cannot be found is a hole
         if (!/\.(css|svg|png|json)$/.test(spec)) unresolved.push(`${relative(here, file)}: ${spec}`)
-      } else if (!isTest(next)) queue.push(next)
+      } else if (isTest(next)) {
+        // only production files are walked, so any test module or fake they import is a violation
+        testImports.push(`${relative(here, file)} imports ${relative(here, next)}`)
+      } else queue.push(next)
     }
   }
-  return { files, unresolved }
+  return { files, unresolved, testImports }
 }
 
 describe("the web bundle's import graph", () => {
-  const { files, unresolved } = walk(ENTRY)
+  const { files, unresolved, testImports } = walk(ENTRY)
 
   it("walks from main.tsx through the router, the screens and hq's pure modules", () => {
     const names = [...files.keys()].map((f) => relative(here, f))
@@ -73,8 +81,8 @@ describe("the web bundle's import graph", () => {
     expect(unresolved).toEqual([])
   })
 
-  it("leaves out the fakes and the tests", () => {
-    for (const file of files.keys()) expect(isTest(file), file).toBe(false)
+  it("no production file imports a fake or a test module", () => {
+    expect(testImports).toEqual([])
   })
 
   it("reaches no Node module", () => {

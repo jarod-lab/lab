@@ -1154,8 +1154,58 @@ export async function listDesignRequests(db: Database, _now: Date): Promise<Desi
     )
 }
 
-/** How many designs are `in_review`: drafted and waiting for a founder. */
+/**
+ * How many designs wait for a founder: `in_review`, except a design whose newest version was merged
+ * and never accepted. Its status stays `in_review` (nothing was accepted, so nothing is accepted), but
+ * there is no pull request left to accept: it waits for the founder only while an open thread the
+ * agent asked about does. A design in review with no pull request recorded yet, or a closed one,
+ * still counts: the founder can comment or ask for a new version.
+ */
 export async function designWaitingCount(db: Database, _now: Date): Promise<number> {
-  const all = await summaries(db, await allDesigns(db))
-  return all.filter((s) => s.status.state === "in_review").length
+  const review = (await summaries(db, await allDesigns(db))).filter(
+    (s) => s.status.state === "in_review",
+  )
+  if (review.length === 0) return 0
+  const ids = review.map((s) => s.id)
+  const versionRows = await db
+    .select({
+      designId: designVersions.designId,
+      number: designVersions.number,
+      acceptedAt: designVersions.acceptedAt,
+      mergedAt: designVersions.mergedAt,
+    })
+    .from(designVersions)
+    .where(inArray(designVersions.designId, ids))
+  const mergedUnaccepted = review.filter((s) =>
+    versionRows.some(
+      (v) =>
+        v.designId === s.id &&
+        v.number === s.newestVersion &&
+        v.mergedAt !== null &&
+        v.acceptedAt === null,
+    ),
+  )
+  if (mergedUnaccepted.length === 0) return review.length
+  const open = await db
+    .select()
+    .from(designComments)
+    .where(
+      and(
+        inArray(
+          designComments.designId,
+          mergedUnaccepted.map((s) => s.id),
+        ),
+        eq(designComments.status, "open"),
+      ),
+    )
+  const replies = await repliesOf(
+    db,
+    open.map((c) => c.id),
+  )
+  const asked = new Set(
+    open
+      .filter((c) => stateOf(c, replies.get(c.id) ?? []) === "waiting_for_you")
+      .map((c) => c.designId),
+  )
+  return review.length - mergedUnaccepted.filter((s) => !asked.has(s.id)).length
 }

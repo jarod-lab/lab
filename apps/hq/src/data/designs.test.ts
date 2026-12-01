@@ -974,6 +974,64 @@ describe("design data layer (in-process Postgres)", () => {
     expect(await designWaitingCount(db, at(60))).toBe(1)
   })
 
+  const merge = (n: number, number_ = 40 + n, now = at(35)) =>
+    recordDesignPullRequest(db, { branch: branch(n), number: number_, state: "merged", now })
+
+  it("designWaitingCount does not count a design whose newest version was merged without acceptance", async () => {
+    const merged = await seedDesign(1, "merged-unaccepted")
+    await recordDesignPullRequest(db, {
+      branch: branch(1, "merged-unaccepted"),
+      number: 51,
+      state: "open",
+      headSha: sha1(1),
+      now: at(20),
+    })
+    await seedDesign(1, "still-waiting")
+    expect(await designWaitingCount(db, at(60))).toBe(2)
+    await recordDesignPullRequest(db, {
+      branch: branch(1, "merged-unaccepted"),
+      number: 51,
+      state: "merged",
+      now: at(35),
+    })
+    // The status still reads in review (the founder cannot accept a merged version) ...
+    expect((await statusOf(merged)).state).toBe("in_review")
+    // ... but nothing there waits for the founder.
+    expect(await designWaitingCount(db, at(60))).toBe(1)
+  })
+
+  it("designWaitingCount judges the newest version: an older one merged unaccepted does not hide a newer draft", async () => {
+    const designId = await seedDesign(2)
+    await openPr(1, 41)
+    await merge(1, 41)
+    expect((await statusOf(designId)).label).toBe("v2 in review")
+    expect(await designWaitingCount(db, at(60))).toBe(1)
+    await openPr(2, 42, at(36))
+    await merge(2, 42, at(37))
+    expect(await designWaitingCount(db, at(60))).toBe(0)
+  })
+
+  it("designWaitingCount still counts a merged-unaccepted design while the agent's question waits for the founder", async () => {
+    const designId = await seedDesign(2)
+    const { commentId } = await comment(designId, { now: at(5) })
+    await record(designId, 3, { headSha: SHA_C, now: at(6) })
+    expect((await statusOf(designId)).label).toBe("v3 in review · 1 open")
+    await merge(3, 43)
+    expect(await designWaitingCount(db, at(60))).toBe(0)
+    await addAgentReply(db, {
+      commentId: commentId as string,
+      body: "Which of the two do you mean?",
+      resolves: false,
+      asksFounder: true,
+      agentId: "agent-key",
+      now: at(45),
+    })
+    expect(await designWaitingCount(db, at(60))).toBe(1)
+    // The founder answers: it is the agent's turn again, so the design is no longer in review.
+    await comment(designId, { replyToCommentId: commentId as string, now: at(50) })
+    expect(await designWaitingCount(db, at(60))).toBe(0)
+  })
+
   it("getDesign never returns file bytes and getDesignVersion does", async () => {
     const designId = await seedDesign(1)
     const design = await getDesign(db, designId, at(5))

@@ -126,7 +126,8 @@ export const factoryStatusSchema = z.object({
       pickup: z.enum(["dispatch", "ask"]),
     })
     .optional(),
-  // Designs (Phase 6): how many are in review. Optional so an hq older than Phase 6 parses.
+  // Designs (Phase 6): how many wait for a founder (in review, not merged without acceptance).
+  // Optional so an hq older than Phase 6 parses.
   designs: z.object({ waitingForYou: z.number().int() }).optional(),
 })
 export type FactoryStatus = z.infer<typeof factoryStatusSchema>

@@ -1400,15 +1400,51 @@ export function specsFixture(): SpecDetail[] {
   ]
 }
 
-/** The checklist as svg at version `n` (the seed's own): the bar grows with the version. */
-export const checklistSvg = (n: number): string =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img">` +
-  `<title>Onboarding checklist</title>` +
-  `<rect width="400" height="300" fill="black"/>` +
-  `<rect x="40" y="40" width="320" height="${8 + 4 * n}" fill="gray"/>` +
-  `<rect x="40" y="40" width="${80 * n}" height="${8 + 4 * n}" fill="teal"/>` +
-  `<text x="40" y="120" fill="white" font-size="16">Step ${n} of 4: Invite your team</text>` +
-  `</svg>`
+/**
+ * The checklist as svg at version `n`, the seed's own (scripts/seed-intent.mjs, byte for byte): the
+ * mock's "Finish setup" card. v1 and v2 carry what the five comments ask about; v3 answers them.
+ */
+export const checklistSvg = (n: number): string => {
+  const done = n === 3
+  const rows: [string, number][] = [
+    ["Connect your repository", 1],
+    ["Add your Sentry project", 1],
+    ["Invite a teammate", 0],
+    ["Set autonomy level", 0],
+    ["Run your first fix", 0],
+  ]
+  const rowSvg = rows
+    .map(([label, ticked], i) => {
+      const y = 110 + i * 52
+      const strong = done && i >= 3
+      const fill = ticked ? "gainsboro" : "white"
+      const edge = strong ? "royalblue" : ticked ? "gainsboro" : "lightgray"
+      const box = ticked ? "royalblue" : done ? "slategray" : "silver"
+      return (
+        `<rect x="24" y="${y}" width="352" height="44" rx="10" fill="${fill}" stroke="${edge}"/>` +
+        `<rect x="40" y="${y + 13}" width="18" height="18" rx="5" fill="${ticked ? "royalblue" : "none"}" stroke="${box}" stroke-width="2"/>` +
+        `<text x="70" y="${y + 27}" font-family="sans-serif" font-size="14" font-weight="${strong ? 600 : 400}" fill="${ticked ? "dimgray" : "darkslategray"}">${label}</text>`
+      )
+    })
+    .join("\n")
+  const progress = done
+    ? `<rect x="24" y="72" width="296" height="4" rx="2" fill="lightgray"/>\n` +
+      `<rect x="24" y="72" width="118" height="4" rx="2" fill="royalblue"/>\n` +
+      `<text x="332" y="78" font-family="sans-serif" font-size="12" fill="dimgray">2 of 5</text>`
+    : `<text x="24" y="82" font-family="sans-serif" font-size="12" fill="dimgray">2 of 5 steps done</text>`
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 440" role="img">`,
+    `<title>Onboarding checklist</title>`,
+    `<desc>Version ${n}</desc>`,
+    `<rect width="400" height="440" rx="14" fill="whitesmoke"/>`,
+    `<text x="24" y="50" font-family="sans-serif" font-size="20" font-weight="600" fill="darkslategray">${done ? "Finish setup" : "Finish setting up your workspace today"}</text>`,
+    progress,
+    rowSvg,
+    `<rect x="24" y="380" width="352" height="44" rx="10" fill="royalblue"/>`,
+    `<text x="200" y="407" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="600" fill="white">${done ? "Invite a teammate" : "Continue"}</text>`,
+    `</svg>`,
+  ].join("\n")
+}
 export const NOTES_HTML =
   "<html><body><h1>Onboarding notes</h1><p>First pass at the first-run copy.</p></body></html>"
 const bytes = (text: string) => new TextEncoder().encode(text).length
@@ -1417,23 +1453,23 @@ export function commentFixture(overrides: Partial<CommentView> = {}): CommentVie
   return {
     id: DESIGN_IDS.comments[0],
     number: 1,
-    versionNumber: 1,
-    anchor: { x: 20, y: 30 },
-    body: "Make the progress bar thicker.",
+    versionNumber: 2,
+    anchor: { x: 90, y: 10 },
+    body: "The title is too long. Can it fit on one line at this width?",
     author: "person",
     state: "resolved",
-    resolvedInVersion: 2,
+    resolvedInVersion: 3,
     replies: [
       {
         id: DESIGN_IDS.replies[0],
-        body: "The bar is 12 px tall in v2.",
+        body: 'Shortened to "Finish setup". Fixed in v3.',
         author: "agent",
-        inVersion: 2,
+        inVersion: 3,
         asksFounder: false,
-        createdAt: T("08:40"),
+        createdAt: T("09:10"),
       },
     ],
-    createdAt: T("08:10"),
+    createdAt: T("08:40"),
     ...overrides,
   }
 }
@@ -1444,7 +1480,7 @@ export function designVersionView(overrides: Partial<DesignVersion> = {}): Desig
     number: 3,
     branch: "agent/design-onboarding-checklist-v3",
     headSha: DESIGN_SHAS.checklist.v3,
-    summary: "A dismiss link and the teal for finished steps.",
+    summary: "Shorter title, a progress bar, stronger rows and a named button.",
     createdAt: T("09:00"),
     sizeBytes: bytes(checklistSvg(3)),
     hasContent: true,
@@ -1480,82 +1516,61 @@ export function designFixture(overrides: Partial<DesignDetail> = {}): DesignDeta
 
 /** The seed's two designs: the svg checklist and the html notes. */
 export function designsFixture(): DesignDetail[] {
+  const reply = (
+    n: number,
+    body: string,
+    asksFounder: boolean,
+  ): CommentView["replies"][number] => ({
+    id: DESIGN_IDS.replies[n] as string,
+    body,
+    author: "agent",
+    inVersion: 3,
+    asksFounder,
+    createdAt: T(`09:1${n}`),
+  })
   const comments: CommentView[] = [
     commentFixture(),
     commentFixture({
       id: DESIGN_IDS.comments[1],
       number: 2,
-      anchor: { x: 60, y: 15 },
-      body: "The step labels are too small.",
-      replies: [
-        {
-          id: DESIGN_IDS.replies[1],
-          body: "The labels are 16 px in v2.",
-          author: "agent",
-          inVersion: 2,
-          asksFounder: false,
-          createdAt: T("08:41"),
-        },
-      ],
-      createdAt: T("08:11"),
+      anchor: { x: 95, y: 20 },
+      body: "Progress should be a bar, not only text.",
+      replies: [reply(1, "Added a 4 px bar and kept the count beside it. Fixed in v3.", false)],
+      createdAt: T("08:41"),
     }),
     commentFixture({
       id: DESIGN_IDS.comments[2],
       number: 3,
-      versionNumber: 2,
-      anchor: { x: 45, y: 70 },
-      body: "Add a way to dismiss the checklist.",
-      resolvedInVersion: 3,
+      anchor: { x: 95, y: 70 },
+      body: 'Why do "Set autonomy level" and "Run your first fix" look like every other row?',
+      state: "waiting_for_you",
+      resolvedInVersion: null,
       replies: [
-        {
-          id: DESIGN_IDS.replies[2],
-          body: "There is a dismiss link under the list in v3.",
-          author: "agent",
-          inVersion: 3,
-          asksFounder: false,
-          createdAt: T("08:50"),
-        },
+        reply(
+          2,
+          'They matter most, so v3 gives them a stronger border and weight. Should they also move above "Invite a teammate"?',
+          true,
+        ),
       ],
-      createdAt: T("08:45"),
+      createdAt: T("08:42"),
     }),
     commentFixture({
       id: DESIGN_IDS.comments[3],
       number: 4,
-      versionNumber: 2,
-      anchor: { x: 80, y: 80 },
-      body: "Use the brand teal for a finished step.",
-      resolvedInVersion: 3,
-      replies: [
-        {
-          id: DESIGN_IDS.replies[3],
-          body: "Finished steps use the brand teal in v3.",
-          author: "agent",
-          inVersion: 3,
-          asksFounder: false,
-          createdAt: T("08:51"),
-        },
-      ],
-      createdAt: T("08:46"),
+      anchor: { x: 5, y: 95 },
+      body: "The button should say what happens next.",
+      replies: [reply(3, 'It now names the next step, "Invite a teammate". Fixed in v3.', false)],
+      createdAt: T("08:43"),
     }),
     commentFixture({
       id: DESIGN_IDS.comments[4],
       number: 5,
-      versionNumber: 2,
-      anchor: { x: 50, y: 50 },
-      body: "Should the checklist come back after a week away?",
-      state: "waiting_for_you",
-      resolvedInVersion: null,
+      anchor: { x: 5, y: 45 },
+      body: "Checkbox contrast is too low.",
       replies: [
-        {
-          id: DESIGN_IDS.replies[4],
-          body: "It stays hidden once dismissed. Do you want it back after a week of no activity?",
-          author: "agent",
-          inVersion: null,
-          asksFounder: true,
-          createdAt: T("08:52"),
-        },
+        reply(4, "Raised the checkbox border to 4.5:1 against the row. Fixed in v3.", false),
       ],
-      createdAt: T("08:47"),
+      createdAt: T("08:44"),
     }),
   ]
   const noPr = { pullRequest: null } as const
@@ -1570,14 +1585,14 @@ export function designsFixture(): DesignDetail[] {
       newestVersion: 3,
       repo: "acme/web",
       extension: "svg",
-      brief: "A short checklist for a new workspace's first run: four steps and a progress bar.",
+      brief: "A short checklist for a new workspace's first run: five steps and a progress bar.",
       specSlug: "onboarding-checklist",
       versions: [
         designVersionView({
           number: 1,
           branch: "agent/design-onboarding-checklist-v1",
           headSha: DESIGN_SHAS.checklist.v1,
-          summary: "First draft: the four steps and a thin bar.",
+          summary: "First draft: the five steps and a count.",
           createdAt: T("08:05"),
           sizeBytes: bytes(checklistSvg(1)),
           ...noPr,
@@ -1586,7 +1601,7 @@ export function designsFixture(): DesignDetail[] {
           number: 2,
           branch: "agent/design-onboarding-checklist-v2",
           headSha: DESIGN_SHAS.checklist.v2,
-          summary: "A thicker bar and larger labels.",
+          summary: "Labels and spacing tightened.",
           createdAt: T("08:30"),
           sizeBytes: bytes(checklistSvg(2)),
           ...noPr,
@@ -1640,5 +1655,124 @@ export function designFilesFixture(): Record<string, Record<number, string | nul
   return {
     [DESIGN_IDS.checklist]: { 1: checklistSvg(1), 2: checklistSvg(2), 3: checklistSvg(3) },
     [DESIGN_IDS.notes]: { 1: NOTES_HTML, 2: null },
+  }
+}
+
+// ---- the mock's four files (a separate world: the seed never accepts) ---------------------------------
+// The Design mock lists four files beside the checklist: an svg and an md that are accepted and
+// merged, and an html with no version yet. The seed cannot make them (it never accepts), so they are
+// NOT part of `designsFixture()`; a test that wants the mock's nav starts the fake from these.
+
+export const MOCK_DESIGN_IDS = {
+  checkout: "7c2b7a86-2d2f-4e75-9fbf-4c3e2f8a9003",
+  billing: "7c2b7a86-2d2f-4e75-9fbf-4c3e2f8a9004",
+  empty: "7c2b7a86-2d2f-4e75-9fbf-4c3e2f8a9005",
+} as const
+
+export const CHECKOUT_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200" role="img">' +
+  "<title>Checkout summary</title>" +
+  '<rect width="400" height="200" fill="whitesmoke"/>' +
+  '<text x="24" y="60" font-family="sans-serif" font-size="18" fill="darkslategray">Total: $42.00</text>' +
+  "</svg>"
+export const EMPTY_STATES_MD = "# Empty states\n\nShort lines that say what to do next.\n"
+
+/** An accepted version whose pull request merged at the accepted head. */
+function mergedVersion(
+  sha: string,
+  pr: number,
+  overrides: Partial<DesignVersion> = {},
+): DesignVersion {
+  return designVersionView({
+    number: 1,
+    headSha: sha,
+    createdAt: T("07:00", "16"),
+    pullRequest: {
+      number: pr,
+      url: `https://github.com/acme/web/pull/${pr}`,
+      state: "merged",
+      mergedAt: T("10:00", "16"),
+      headSha: sha,
+    },
+    accepted: { by: "user-1", at: T("09:00", "16"), headSha: sha },
+    ...overrides,
+  })
+}
+
+/** The checklist, then the mock's other three files: `accepted`, `agent drafting v1`, `accepted`. */
+export function mockDesignsFixture(): DesignDetail[] {
+  const checklist = designsFixture()[0] as DesignDetail
+  const base = (): Pick<DesignDetail, "repo" | "brief" | "specSlug" | "comments" | "counts"> => ({
+    repo: "acme/web",
+    brief: null,
+    specSlug: null,
+    comments: [],
+    counts: { open: 0, resolved: 0 },
+  })
+  const checkoutSha = "f6".repeat(20)
+  const emptySha = "a7".repeat(20)
+  return [
+    checklist,
+    {
+      ...base(),
+      id: MOCK_DESIGN_IDS.checkout,
+      slug: "checkout-summary",
+      name: "Checkout summary",
+      path: "design/checkout-summary.svg",
+      extension: "svg",
+      status: { state: "accepted", label: "accepted", tone: "teal" },
+      openComments: 0,
+      newestVersion: 1,
+      versions: [
+        mergedVersion(checkoutSha, 187, {
+          branch: "agent/design-checkout-summary-v1",
+          summary: "The total, tax and delivery.",
+          sizeBytes: bytes(CHECKOUT_SVG),
+        }),
+      ],
+    },
+    {
+      ...base(),
+      id: MOCK_DESIGN_IDS.billing,
+      slug: "settings-billing",
+      name: "Settings billing",
+      path: "design/settings-billing.html",
+      extension: "html",
+      status: { state: "drafting", label: "agent drafting v1", tone: "blue" },
+      openComments: 0,
+      newestVersion: null,
+      versions: [],
+    },
+    {
+      ...base(),
+      id: MOCK_DESIGN_IDS.empty,
+      slug: "empty-states",
+      name: "Empty states",
+      path: "design/empty-states.md",
+      extension: "md",
+      status: { state: "accepted", label: "accepted", tone: "teal" },
+      openComments: 0,
+      newestVersion: 1,
+      versions: [
+        mergedVersion(emptySha, 191, {
+          branch: "agent/design-empty-states-v1",
+          summary: "Copy for the empty screens.",
+          sizeBytes: bytes(EMPTY_STATES_MD),
+        }),
+      ],
+    },
+  ]
+}
+
+/** The files of `mockDesignsFixture()`: the checklist's and the three others', and no more. */
+export function mockDesignFilesFixture(): Record<string, Record<number, string | null>> {
+  return {
+    [DESIGN_IDS.checklist]: designFilesFixture()[DESIGN_IDS.checklist] as Record<
+      number,
+      string | null
+    >,
+    [MOCK_DESIGN_IDS.checkout]: { 1: CHECKOUT_SVG },
+    [MOCK_DESIGN_IDS.billing]: {},
+    [MOCK_DESIGN_IDS.empty]: { 1: EMPTY_STATES_MD },
   }
 }

@@ -18,6 +18,7 @@ import { createHqTestDb } from "../testing"
 import { appendVersion } from "./entries"
 import { createGoal } from "./goals"
 import { mismatchedBody, specBody, specFields } from "./spec-guard.test.helpers"
+import { recordSignal } from "./signals"
 import { createItemsFromSpec } from "./spec-items"
 import { createSpec, readSpec, resolveSpec } from "./specs"
 import { resetWork } from "./work.test.helpers"
@@ -203,6 +204,50 @@ describe("create items from a spec (in-process Postgres)", () => {
     ])
   })
 
+  it("a step linked by another call before this call's link insert goes to existing with that item", async () => {
+    const { specId } = await make()
+    // The state of a call whose link insert runs after a concurrent call linked the same step: the
+    // other call's link row lands first (same ref, so same item), then this call's insert runs.
+    let raced = false
+    const racing: typeof test.db = new Proxy(test.db, {
+      get(target, prop) {
+        const value: unknown = Reflect.get(target, prop, target)
+        if (prop !== "insert" || typeof value !== "function") {
+          return typeof value === "function" ? value.bind(target) : value
+        }
+        return (table: unknown) => {
+          const real = (value as (t: unknown) => ReturnType<typeof test.db.insert>).call(
+            target,
+            table,
+          )
+          if (table !== specItemLinks || raced) return real
+          raced = true
+          return {
+            values: (row: typeof specItemLinks.$inferInsert) => ({
+              onConflictDoNothing: () => ({
+                returning: async (cols: { stepKey: typeof specItemLinks.stepKey }) => {
+                  await test.db.insert(specItemLinks).values(row)
+                  return test.db
+                    .insert(specItemLinks)
+                    .values(row)
+                    .onConflictDoNothing()
+                    .returning(cols)
+                },
+              }),
+            }),
+          }
+        }
+      },
+    }) as typeof test.db
+    const out = await createItemsFromSpec(racing, { specId, founderId, now: later(1) })
+    expect(raced).toBe(true)
+    expect(out.created.map((s) => s.stepKey)).toEqual(stepKeys.slice(1))
+    expect(out.existing.map((s) => s.stepKey)).toEqual(["design"])
+    expect(out.existing[0]?.displayId).toBe("FAC-1")
+    expect(await test.db.select().from(workItems)).toHaveLength(5)
+    expect(await test.db.select().from(specItemLinks)).toHaveLength(5)
+  })
+
   it("an unreadable spec is BAD_REQUEST and creates nothing", async () => {
     const { specId } = await make()
     await appendVersion(test.db, {
@@ -291,9 +336,9 @@ describe("create items from a spec (in-process Postgres)", () => {
         .from(workItemEvents)
         .where(eq(workItemEvents.itemId, id))
         .orderBy(workItemEvents.at)
-      expect(events.map((e) => [e.kind, e.toState, e.actorType])).toEqual([
-        ["signal_attached", null, "founder"],
-        ["transition", "triage", "system"],
+      expect(events.map((e) => [e.kind, e.toState, e.actorType, e.reason])).toEqual([
+        ["signal_attached", null, "founder", null],
+        ["transition", "triage", "system", "ingested"],
       ])
     }
   })
@@ -326,13 +371,32 @@ describe("create items from a spec (in-process Postgres)", () => {
       })
     })
 
+    it("recordSignal for the same manual key answers duplicate with the same item", async () => {
+      // createManualItem's lookup and recordSignal's findDuplicate are two copies of one query: this
+      // pins them together (the lock key and the (source, external id) they read are the same).
+      const made = await createManualItem(test.db, input({ ref }))
+      const again = await recordSignal(test.db, {
+        source: "manual",
+        externalId: `manual:${ref}`,
+        dedupeKey: `manual:${ref}`,
+        repo: "acme/web",
+        title: "A step",
+        summary: "Body",
+        recorder: { type: "founder", id: founderId },
+        now: later(2),
+      })
+      expect(again).toMatchObject({ outcome: "duplicate", itemId: made.itemId })
+      expect(await test.db.select().from(workItems)).toHaveLength(1)
+      expect(await test.db.select().from(signals)).toHaveLength(1)
+    })
+
     it("a different ref is a different item", async () => {
       const a = await createManualItem(test.db, input({ ref }))
       const b = await createManualItem(test.db, input({ ref: stepItemRef("spec-1", "other") }))
       expect(b.itemId).not.toBe(a.itemId)
     })
 
-    it("a ref of 35 characters, with a capital letter, or not text is BAD_REQUEST and writes nothing", async () => {
+    it("a ref of 35 characters or with a capital letter is BAD_REQUEST", async () => {
       for (const bad of [ref.slice(1), ref.toUpperCase(), `${ref}0`, "", 7 as unknown as string]) {
         const error = await rejection(createManualItem(test.db, input({ ref: bad })))
         expect(error.code, String(bad)).toBe("BAD_REQUEST")
@@ -371,7 +435,7 @@ describe("create items from a spec (in-process Postgres)", () => {
       })
     }
 
-    it("a unique violation on the signal leaves no extra work item row and answers with the winner", async () => {
+    it("a unique violation on the signal leaves no extra work item row", async () => {
       const winner = await createManualItem(test.db, input({ ref }))
       const loser = await createManualItem(blindFirstLookup(test.db), input({ ref, now: later(2) }))
       expect(loser).toEqual(winner)

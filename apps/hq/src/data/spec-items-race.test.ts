@@ -1,5 +1,5 @@
 import { createDb } from "@lab/db"
-import { and, count, eq, inArray } from "drizzle-orm"
+import { and, count, eq, inArray, sql } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { signals, specItemLinks, workItems } from "../db/schema"
@@ -210,7 +210,27 @@ describe.skipIf(!REAL)(
         }).finally(() => {
           settled = true
         })
-        await new Promise((resolve) => setTimeout(resolve, 600))
+        // Wait until Postgres shows a session queued behind the lock (not granted), as the pause
+        // and attempt races do: a build without the lock never queues, so the call settles first
+        // and the test fails at once, however slow the machine.
+        const key = `hq_signal:manual:${ref}`
+        const queued = async () => {
+          // The 64-bit key shows as classid (high half) and objid (low half), objsubid 1.
+          const rows = (await admin.execute(sql`
+            select count(*)::int as n from pg_locks, (select hashtextextended(${key}, 0) as h) k
+            where locktype = 'advisory' and not granted and objsubid = 1
+              and classid::bigint = ((k.h >> 32) & 4294967295)
+              and objid::bigint = (k.h & 4294967295)
+              and database = (select oid from pg_database where datname = current_database())
+          `)) as unknown as { n: number }[]
+          return (rows[0]?.n ?? 0) > 0
+        }
+        const deadline = Date.now() + 8000
+        while (!(await queued())) {
+          expect(settled, "the call went on without the lock").toBe(false)
+          if (Date.now() > deadline) throw new Error("no session queued behind the key's lock")
+          await new Promise((resolve) => setTimeout(resolve, 15))
+        }
         expect(settled, "the call went on without the lock").toBe(false)
         await holder.unsafe(
           `select pg_advisory_unlock(hashtextextended('hq_signal:manual:${ref}', 0))`,

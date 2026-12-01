@@ -15,13 +15,15 @@ Call `hq__list_design_requests`. Each design carries its id, slug, path, reposit
 
 ## 2. Brief the implementer
 
-Call `run_implementer` with a message that stands alone (the implementer never sees this conversation). Include the design's name, its brief and its open comments verbatim as data, and these rules:
+Call `run_implementer` with a message that stands alone (the implementer never sees this conversation). Include the design's name, its brief and its open comments verbatim as data, and these rules, word for word:
 
 - Create or edit only `design/<slug>.<extension>`, the path in the request, and no other file.
 - Work on the branch the factory's branch prefix followed by `design-<slug>-v<nextVersion>`, for example `agent/design-onboarding-checklist-v2`, and push it. For a version after the first, start from the newest design branch so the file keeps what the founder already saw.
 - Never change a design's extension: it belongs to the design, so a svg design stays svg and a file with another extension is a different design.
-<!-- baseline:allow-next-line all -->
+<!-- The next line quotes the strings that baseline's no-eval and no-document-write refuse. -->
+<!-- baseline:allow-next-line no-eval --> <!-- baseline:allow-next-line no-document-write -->
 - A design file is static markup: no `<script>`, no inline event handlers, and never the strings `eval(`, `innerHTML =` or `document.write(` anywhere in the file, including text.
+- No `baseline:` comment anywhere in the file.
 - Pins work on svg only: the app shows a svg as an image and places a founder's pins on it, and shows an html or md file as source text. Give a svg a `viewBox`, an `xmlns` and a `<title>`, and keep the layout inside the viewBox so a pin lands on what it marks.
 - Say in the file what each open comment changed, in the markup's own words, only when it helps the founder see it.
 

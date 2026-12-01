@@ -25,7 +25,8 @@ const DISPATCH_DECISION = "label" as "label" | "claim"
 /** decisions/design-render.md, "the design brief says so": the baseline lint scans design files. */
 const STATIC_MARKUP =
   "A design file is static markup: no `<script>`, no inline event handlers, and never the " +
-  // baseline:allow-next-line all
+  // The sentence quotes the strings that baseline's no-eval and no-document-write refuse.
+  // baseline:allow-next-line no-eval baseline:allow-next-line no-document-write
   "strings `eval(`, `innerHTML =` or `document.write(` anywhere in the file, including text."
 
 const WORK_TOOLS = Object.keys(
@@ -87,6 +88,9 @@ describe("both skills", () => {
       const rest = flat(text.replaceAll(founderLine, ""))
       expect(rest, name).not.toMatch(/\b(accept|accepts|accepted|merge|merges|merged|approve)\b/i)
       expect(rest, name).not.toMatch(/gh pr (merge|ready)/)
+      expect(rest, name).not.toMatch(
+        /\byou (may|can|should|are free to|are allowed to) (decide|approve|accept|merge|mark)/i,
+      )
     }
   })
 })
@@ -116,6 +120,26 @@ describe("drafting-designs", () => {
     expect(t.indexOf("hq__record_design_draft")).toBeLessThan(t.indexOf("hq__reply_design_comment"))
     expect(t.toLowerCase()).toContain("resolve a comment only when the new version")
     expect(t).toContain("a refusal means the draft is not a valid design version")
+  })
+
+  test("the brief rules reach the implementer word for word and teach no baseline suppression", () => {
+    const t = flat(DRAFTING)
+    const step2 = t.slice(t.indexOf("## 2. Brief the implementer"), t.indexOf("## 3."))
+    expect(step2).toContain("and these rules, word for word:")
+    expect(step2).toContain(STATIC_MARKUP)
+    expect(step2).toContain("No `baseline:` comment anywhere in the file.")
+  })
+
+  test("the pinned sentence's baseline markers name their rules and carry a reason", () => {
+    const t = flat(DRAFTING)
+    expect(t).toContain("baseline:allow-next-line no-eval")
+    expect(t).toContain("baseline:allow-next-line no-document-write")
+    const own = readFileSync(import.meta.filename, "utf8")
+    for (const text of [t, own]) expect(text).not.toContain(`allow-next-line ${"all"}`)
+    expect(own).toContain(
+      "baseline:allow-next-line no-eval baseline:allow-next-line no-document-write",
+    )
+    expect(t).toContain("<!-- The next line quotes the strings")
   })
 
   test("says pins work on svg only", () => {

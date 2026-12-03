@@ -68,7 +68,13 @@ export function replayOperations(deps: HqDeps, decisions: FounderDecisions = FOU
         )
         .min(1)
         .max(REPLAY_CHANGES_MAX),
-      days: z.number().int().min(1).max(REPLAY_DAYS_MAX).describe("How many days back to replay"),
+      days: z
+        .number()
+        .int()
+        .min(1)
+        .max(REPLAY_DAYS_MAX)
+        .default(30)
+        .describe("How many days back to replay (default 30)"),
     }),
     output: z.object({
       days: z.number().int(),
@@ -92,7 +98,10 @@ export function replayOperations(deps: HqDeps, decisions: FounderDecisions = FOU
       startsRefused: z.number().int(),
       startsNewlyAllowed: z.number().int(),
       dispatch: z.object({ allowedBefore: z.number().int(), allowedAfter: z.number().int() }),
-      mergeByPolicyBefore: z.number().int(),
+      mergeByPolicyBefore: z
+        .number()
+        .int()
+        .describe("Re-evaluated under the current policy, not measured"),
       mergeByPolicy: z.number().int(),
       mergeByPolicyLaterReopened: z.number().int(),
       mergeStaysFounder: z
@@ -106,7 +115,7 @@ export function replayOperations(deps: HqDeps, decisions: FounderDecisions = FOU
       rows: z.array(row).max(50),
     }),
     hints: { readOnly: true, idempotent: true },
-    examples: [{ input: { changes: [{ path: "attempts.perDay", after: 5 }], days: 7 } }],
+    examples: [{ input: { changes: [{ path: "attempts.perDay", after: 5 }] } }],
     handler: async (input) => {
       try {
         const r = await replayPolicyChange(db, {

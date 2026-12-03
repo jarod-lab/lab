@@ -112,7 +112,9 @@ export async function loadReplayItems(
     const fixes = mine.filter((a) => a.kind === "fix")
     const subject = fixes[fixes.length - 1]
     if (!subject) continue
-    const pr = prRows.find((p) => p.itemId === item.id)
+    // Only a MERGED pull request is a merge; the newest one (the rows are newest first) counts.
+    const prs = prRows.filter((p) => p.itemId === item.id)
+    const pr = prs.find((p) => p.state === "merged")
     const cls: SignalClass = setupItems.has(item.id) ? "readiness_setup" : item.source
     if (!(SIGNAL_CLASSES as readonly string[]).includes(cls)) continue
 
@@ -159,6 +161,7 @@ export async function loadReplayItems(
       itemAttemptsUsed,
       itemAttemptLimit: item.attemptLimit,
       merge,
+      unmergedPullRequest: pr === undefined && prs.length > 0,
       outcome: OUTCOME[item.state] ?? "open",
     })
   }
@@ -233,7 +236,7 @@ export async function replayPolicyChange(
     const items = await loadReplayItems(tx, { days, now })
     const report = replayPolicy({ items, before, after, decisions, unlocks })
 
-    const notes: string[] = []
+    const notes: string[] = [...report.notes]
     for (const c of changes) {
       const cls = c.path.startsWith("autonomy.") ? c.path.slice("autonomy.".length) : null
       if (cls && !(CONNECTED_SIGNAL_SOURCES as readonly string[]).includes(cls)) {
@@ -241,6 +244,21 @@ export async function replayPolicyChange(
           `Not connected: ${cls} sends no signals to this hq, so no past item can be replayed for it.`,
         )
       }
+    }
+    const touches = (f: (path: string) => boolean) => changes.some((c) => f(c.path))
+    if (touches((p) => p.startsWith("autonomy.") || p === "autoMerge.maxDiffLines")) {
+      // `loadUnlocks` answers with the repo that has the fewest reached checks, for every item: it
+      // can only make a merge or a start by policy harder than each item's own repo would, never easier.
+      notes.push(
+        "Readiness is taken from the repo with the fewest reached checks for every item, so a merge " +
+          "or start by policy is never easier here than in the item's own repo.",
+      )
+    }
+    if (touches((p) => p === "attempts.perItem" || p === "attempts.perDay")) {
+      notes.push(
+        "Fix attempts a founder asked for are replayed as the agent's own starts; in production " +
+          "a founder's request is never limited by these budgets.",
+      )
     }
     if (blockedBy !== null) {
       const ceiling = blockedBy.some((v) => v.rule === "level_above_founder_ceiling")

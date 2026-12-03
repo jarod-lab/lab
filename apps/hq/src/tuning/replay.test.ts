@@ -9,7 +9,7 @@ import type {
   SignalClass,
   UnlockRow,
 } from "../policy/types"
-import { REPLAY_LIMITS, replayPolicy, ROWS_MAX, type ReplayItem } from "./replay"
+import { REPLAY_LIMITS, replayPolicy, ROWS_MAX, WIDENING_NOTE, type ReplayItem } from "./replay"
 
 const DECIDED: FounderDecisions = {
   ...FOUNDER_DECISIONS,
@@ -252,5 +252,86 @@ describe("replayPolicy", () => {
     expect(report.rows).toEqual([])
     expect(report.changes).toEqual([])
     expect(report.evaluated).toBe(0)
+  })
+
+  it("REPLAY_LIMITS names everything the decision record lists", () => {
+    for (const phrase of [
+      "prompts",
+      "model choices",
+      "notification rules",
+      "headroom reserve",
+      "sandbox tools",
+      "turn limit and timeout (recorded, not enforced)",
+      "anything outside the candidate paths",
+    ]) {
+      expect(REPLAY_LIMITS, phrase).toContain(phrase)
+    }
+  })
+
+  describe("honesty about what the record holds", () => {
+    it("a widening change carries the note, and 'changed nothing' says it is among the work that started", () => {
+      const items = [item(1, { merge: null })]
+      for (const after of [
+        withAttempts({ perDay: 50 }),
+        withAutonomy("ci_failure", "auto_merge"),
+      ]) {
+        const report = run(items, after)
+        expect(report.notes).toContain(WIDENING_NOTE)
+        expect(report.headline).toContain("Among the 1 item that started")
+        expect(report.headline).toContain("changed nothing")
+      }
+      expect(WIDENING_NOTE).toBe(
+        "Only work that started is in the record: a wider limit shows what it would stop, not what it would add.",
+      )
+    })
+
+    it("a narrowing change has no such note and keeps the plain headline", () => {
+      const report = run([item(1, { merge: null })], withAttempts({ perDay: 5 }))
+      expect(report.notes).toEqual([])
+      expect(report.headline).toBe("Over 1 item, this would have changed nothing.")
+    })
+
+    it("a change that only widens a setting the record cannot show still says it", () => {
+      const report = run([item(1, { merge: null })], withAttempts({ perItem: 9 }))
+      expect(report.notes).toContain(WIDENING_NOTE)
+    })
+  })
+
+  describe("the headline never reads as history or as a negative count", () => {
+    const decided: FounderDecisions = { ...DECIDED, autoDispatch: { allowed: true } }
+    const on = (p: PolicyConfig): PolicyConfig => ({
+      ...p,
+      flags: { ...p.flags, autoDispatch: true },
+    })
+    const one = [item(1, { merge: null })]
+
+    it("words more and fewer starts by policy separately", () => {
+      const more = run(one, on(withAutonomy("ci_failure", "open_pr")), {
+        before: on(withAutonomy("ci_failure", "observe")),
+        decisions: decided,
+      })
+      expect(more.headline).toContain("started 1 more item by policy")
+      const fewer = run(one, on(withAutonomy("ci_failure", "observe")), {
+        before: on(withAutonomy("ci_failure", "open_pr")),
+        decisions: decided,
+      })
+      expect(fewer.headline).toContain("started 1 fewer item by policy")
+      for (const r of [more, fewer]) expect(r.headline).not.toMatch(/-\d/)
+    })
+
+    it("a merge count is re-evaluated under the current policy, not history", () => {
+      const report = run([item(1), item(2)], withAutonomy("ci_failure", "auto_merge"))
+      expect(report.headline).toContain("merged 2 changes by policy instead of the 0")
+      expect(report.headline).toContain("the current policy would allow")
+    })
+  })
+
+  it("an item whose pull request never merged adds a note and no merge", () => {
+    const report = run(
+      [item(1, { merge: null, unmergedPullRequest: true }), item(2)],
+      withAutonomy("ci_failure", "auto_merge"),
+    )
+    expect(report.mergeByPolicy).toBe(1)
+    expect(report.notes.join(" ")).toContain("never merged")
   })
 })

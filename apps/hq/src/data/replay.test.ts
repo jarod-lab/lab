@@ -19,6 +19,8 @@ import { DEFAULT_POLICY } from "../policy/defaults"
 import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import type { FounderDecisions, PolicyConfig } from "../policy/types"
 import { PolicyUnreadable, insertPolicyVersion } from "./policy"
+import { WIDENING_NOTE } from "../tuning/replay"
+import { replayOperations } from "../operations/tuning"
 import { loadReplayItems, replayPolicyChange } from "./replay"
 import { resetSdlc } from "./sdlc.test.helpers"
 import { seedAttempt, seedItem, seedPullRequest } from "./work.test.helpers"
@@ -51,6 +53,9 @@ interface Reply {
     error?: { code: string; message: string }
     blocked: { message: string; violations: { path: string; rule: string }[] } | null
     evaluated: number
+    days: number
+    startsRefused: number
+    changes: unknown[]
     mergeByPolicy: number
     headline: string
     cannotReplay: string[]
@@ -106,6 +111,7 @@ describe("replay on past incidents (PGlite)", () => {
     title?: string
     state?: "done" | "reopened" | "stopped" | "review"
     pr?: boolean
+    prState?: "merged" | "open" | "closed"
   }) {
     const at = o.at ?? minutes(DAY_START, o.n)
     const files = o.files ?? ["tests/a.test.ts"]
@@ -134,8 +140,8 @@ describe("replay on past incidents (PGlite)", () => {
           additions: 30,
           deletions: 20,
           checks: [{ name: "ci", state: "passed" }],
-          state: "merged",
-          mergedAt: at,
+          state: o.prState ?? "merged",
+          mergedAt: o.prState === undefined || o.prState === "merged" ? at : null,
         })
         .where(eq(pullRequests.id, pr.id))
     }
@@ -375,10 +381,46 @@ describe("replay on past incidents (PGlite)", () => {
       }
     })
 
-    it("a value the validator refuses (not a candidate's shape) is blocked, not an error", async () => {
+    it("a refused change is blocked, not an error, and replays as the policy it is: after is before", async () => {
+      for (let n = 1; n <= 6; n++) await incident({ n })
       const res = await call({ changes: [{ path: "attempts.perDay", after: -4 }], days: 7 })
       expect(res.status).toBe(200)
       expect(res.body.blocked).not.toBeNull()
+      expect(res.body.evaluated).toBe(0)
+      expect(res.body.startsRefused).toBe(0)
+      expect(res.body.rows).toEqual([])
+      expect(res.body.changes).toEqual([])
+    })
+
+    it("an omitted days is 30", async () => {
+      await incident({ n: 1, at: new Date("2026-11-10T09:00:00Z"), pr: false })
+      const res = await call({ changes: [{ path: "attempts.perDay", after: 5 }] })
+      expect(res.status).toBe(200)
+      expect(res.body.days).toBe(30)
+      expect(res.body.evaluated).toBe(1)
+      const week = await call({ changes: [{ path: "attempts.perDay", after: 5 }], days: 7 })
+      expect(week.body.evaluated).toBe(0)
+    })
+
+    it("only a merged pull request is a merge: an open or closed one adds none and a note says so", async () => {
+      await savePolicyRow(STORED_MERGING)
+      await incident({ n: 1 })
+      await incident({ n: 2, prState: "open" })
+      await incident({ n: 3, prState: "closed" })
+      const report = await replay([{ path: "autonomy.ci_failure", after: "auto_merge" }], DECIDED)
+      expect(report.mergeByPolicy).toBe(1)
+      expect(report.notes.join(" ")).toContain("2 items have a pull request that was never merged")
+    })
+
+    it("says what the record cannot: a widening, the worst repo's readiness, founder requests", async () => {
+      await incident({ n: 1, pr: false })
+      const wide = await replay([{ path: "attempts.perDay", after: 50 }])
+      expect(wide.notes).toContain(WIDENING_NOTE)
+      expect(wide.notes.join(" ")).toContain("a founder asked for are replayed as the agent's own")
+      const level = await replay([{ path: "autonomy.ci_failure", after: "auto_merge" }], DECIDED)
+      expect(level.notes.join(" ")).toContain("fewest reached checks")
+      const narrow = await replay([{ path: "attempts.perDay", after: 5 }])
+      expect(narrow.notes).not.toContain(WIDENING_NOTE)
     })
 
     it("is a read-only POST in OpenAPI, llms.txt and MCP hints", async () => {
@@ -397,5 +439,17 @@ describe("replay on past incidents (PGlite)", () => {
     expect(src("./replay.ts")).not.toContain("FOUNDER_DECISIONS")
     expect(src("../tuning/replay.ts")).not.toContain("FOUNDER_DECISIONS")
     expect(src("../operations/tuning.ts")).toContain("FOUNDER_DECISIONS")
+  })
+
+  it("the replay reads no clock of its own: now comes in", () => {
+    const src = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8")
+    for (const file of ["./replay.ts", "../tuning/replay.ts"]) {
+      expect(src(file), file).not.toMatch(/Date\.now|new Date\(\s*\)/)
+    }
+  })
+
+  it("replay_policy_change declares itself read-only and idempotent", () => {
+    const [op] = replayOperations({ db: hq.db, now: () => NOW })
+    expect(op.hints).toMatchObject({ readOnly: true, idempotent: true })
   })
 })

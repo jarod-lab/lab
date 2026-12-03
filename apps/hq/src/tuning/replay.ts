@@ -3,6 +3,7 @@
 // runs and no model is asked. Pure: facts in, a report out, no clock, no database. Whatever the
 // engine does not enforce is named in `cannotReplay` and changes nothing.
 import { evaluateMerge, evaluateStart } from "../policy/evaluate"
+import { classifyChange } from "../policy/widening"
 import type {
   FounderDecisions,
   MergeFacts,
@@ -16,6 +17,10 @@ import type {
 /** At most this many rows come back; `rowsTotal` counts them all. */
 export const ROWS_MAX = 50
 export const TITLE_MAX_CHARS = 120
+
+/** Said whenever a change widens: a refused start leaves no attempt, so the record cannot show it. */
+export const WIDENING_NOTE =
+  "Only work that started is in the record: a wider limit shows what it would stop, not what it would add."
 
 /** What a replay never models, as the decision record words it. */
 export const REPLAY_LIMITS =
@@ -40,8 +45,10 @@ export interface ReplayItem {
   itemAttemptsUsed: number
   /** The limit stored on the item; null reads as the policy's per-item limit. */
   itemAttemptLimit: number | null
-  /** Null when the item has no pull request. */
+  /** Null when the item has no MERGED pull request: only a merge counts as one. */
   merge: MergeFacts | null
+  /** The item has a pull request that was opened or closed but never merged (not counted). */
+  unmergedPullRequest?: boolean
   outcome: "done" | "reopened" | "stopped" | "open"
 }
 
@@ -248,28 +255,47 @@ export function replayPolicy(i: {
     })
   }
 
+  const widening = replayed.some((c) => classifyChange(c) === "widens")
+  const notes: string[] = []
+  if (widening) notes.push(WIDENING_NOTE)
+  const unmerged = items.filter((it) => it.unmergedPullRequest === true).length
+  if (unmerged > 0) {
+    notes.push(
+      `${plural(unmerged, "item has", "items have")} a pull request that was never merged: not counted as a merge.`,
+    )
+  }
+
   const parts: string[] = []
   if (startsRefused > 0) parts.push(`refused ${plural(startsRefused, "start", "starts")}`)
   if (startsNewlyAllowed > 0) {
     parts.push(`allowed ${plural(startsNewlyAllowed, "more start", "more starts")}`)
   }
-  if (dispatchAfter !== dispatchBefore) {
-    parts.push(`started ${plural(dispatchAfter - dispatchBefore, "item", "items")} by policy`)
+  if (dispatchAfter > dispatchBefore) {
+    parts.push(
+      `started ${plural(dispatchAfter - dispatchBefore, "more item", "more items")} by policy`,
+    )
+  } else if (dispatchAfter < dispatchBefore) {
+    parts.push(
+      `started ${plural(dispatchBefore - dispatchAfter, "fewer item", "fewer items")} by policy`,
+    )
   }
   if (mergeAfter !== mergeBefore) {
     parts.push(
-      `merged ${plural(mergeAfter, "change", "changes")} by policy instead of ${mergeBefore}` +
-        ` (${mergeReopened} later reopened)`,
+      `merged ${plural(mergeAfter, "change", "changes")} by policy instead of the ${mergeBefore} ` +
+        `the current policy would allow (${mergeReopened} later reopened)`,
     )
   }
+  const scope = plural(items.length, "item", "items")
   const headline =
     items.length === 0
       ? changes.length === 0
         ? "Nothing to replay: no setting changes."
         : "Nothing to replay: no past item this change could touch."
       : parts.length === 0
-        ? `Over ${plural(items.length, "item", "items")}, this would have changed nothing.`
-        : `Over ${plural(items.length, "item", "items")}, this would have ${parts.join(" and ")}.`
+        ? widening
+          ? `Among the ${scope} that started, this would have changed nothing.`
+          : `Over ${scope}, this would have changed nothing.`
+        : `Over ${scope}, this would have ${parts.join(" and ")}.`
 
   return {
     evaluated: items.length,
@@ -277,7 +303,7 @@ export function replayPolicy(i: {
     cannotReplay,
     limits: REPLAY_LIMITS,
     blocked: null,
-    notes: [],
+    notes,
     headline,
     startsRefused,
     startsNewlyAllowed,

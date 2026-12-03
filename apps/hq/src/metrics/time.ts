@@ -23,6 +23,45 @@ export interface TimeMetrics {
 
 export type Scope = { signalClass: SignalClass }
 
+export interface ChangeFailure {
+  failure: Event
+  /** The merge the failure followed. */
+  merge: Event
+  /** The item's next merge after the failure, or null while it is unrecovered. */
+  next: Event | null
+}
+
+/**
+ * The change failures in one item's events (sorted, from `eventsByItem`), by one rule: a revert
+ * request, or a transition to reopened with reason contract_failed, that comes after a merge and
+ * at most REWORK_DAYS after it, before that merge's next merge. Each merge has at most one
+ * failure: Phase 4 writes a revert as a transition to reopened (reason revert_requested) followed
+ * by a revert_requested event, and that pair is ONE failure, anchored on the event. The caller
+ * applies the window (the failure's time, and whether `next` is before the window's end).
+ */
+export function changeFailures(sorted: Event[]): ChangeFailure[] {
+  const out: ChangeFailure[] = []
+  let lastMerge: Event | null = null
+  let open: ChangeFailure | null = null
+  for (const e of sorted) {
+    if (isMerge(e)) {
+      if (open) open.next = e
+      lastMerge = e
+      open = null
+      continue
+    }
+    const failed =
+      e.kind === "revert_requested" ||
+      (e.kind === "transition" && e.toState === "reopened" && e.reason === "contract_failed")
+    if (!failed || !lastMerge) continue
+    if (e.at.getTime() - lastMerge.at.getTime() > REWORK_DAYS * DAY) continue
+    if (open) continue
+    open = { failure: e, merge: lastMerge, next: null }
+    out.push(open)
+  }
+  return out
+}
+
 const MINUTE = 60_000
 const DAY = 24 * 3_600_000
 
@@ -34,8 +73,8 @@ export function scopedItems(facts: SdlcFacts, scope?: Scope): Item[] {
 }
 
 /**
- * An item's events in time order. Input order never matters: ties break on the state an event
- * enters, then its kind and reason, so equal times sort the same way for any input order.
+ * An item's events in time order. The order is deterministic for any input order: events at the
+ * same time break the tie on the state they enter, then kind, from state and reason.
  */
 export function eventsByItem(facts: SdlcFacts): Map<string, Event[]> {
   const by = new Map<string, Event[]>()
@@ -53,7 +92,10 @@ export function eventsByItem(facts: SdlcFacts): Map<string, Event[]> {
   return by
 }
 
-/** The item's first merge ever, or null. */
+/**
+ * The item's first merge ever, or null. `events` must be one item's list from `eventsByItem`
+ * (sorted by time): on an unsorted list "first" would be whatever comes first in the input.
+ */
 export function firstMerge(events: Event[] | undefined): Event | null {
   return events?.find(isMerge) ?? null
 }
@@ -78,7 +120,8 @@ export function computeTimeMetrics(
   const firstFixStart = new Map<string, number>()
   const firstAttemptStart = new Map<string, number>()
   for (const a of facts.attempts) {
-    if (!a.startedAt) continue
+    // Facts after the window's end are not read: the previous period must not see a later attempt.
+    if (!a.startedAt || a.startedAt.getTime() >= window.to.getTime()) continue
     const t = a.startedAt.getTime()
     if (t < (firstAttemptStart.get(a.itemId) ?? Infinity)) firstAttemptStart.set(a.itemId, t)
     if (a.kind === "fix" && t < (firstFixStart.get(a.itemId) ?? Infinity)) {
@@ -108,19 +151,14 @@ export function computeTimeMetrics(
       if (first !== undefined) firstAction.push((first - item.createdAt.getTime()) / MINUTE)
     }
 
-    // A change failure: a revert request or a contract failure within REWORK_DAYS of a merge.
-    // Its recovery is the item's next merge after it; an unrecovered one adds no minutes.
+    // Recovery is the item's next merge after a failure and before the window's end; an
+    // unrecovered failure adds no minutes.
     if (!list) continue
-    for (const e of list) {
-      const failed =
-        e.kind === "revert_requested" ||
-        (e.kind === "transition" && e.toState === "reopened" && e.reason === "contract_failed")
-      if (!failed || !inWindow(e.at, window)) continue
-      const prior = list.filter((m) => isMerge(m) && m.at.getTime() <= e.at.getTime())
-      const last = prior[prior.length - 1]
-      if (!last || e.at.getTime() - last.at.getTime() > REWORK_DAYS * DAY) continue
-      const next = list.find((m) => isMerge(m) && m.at.getTime() > e.at.getTime())
-      if (next) recovery.push((next.at.getTime() - e.at.getTime()) / MINUTE)
+    for (const f of changeFailures(list)) {
+      if (!inWindow(f.failure.at, window)) continue
+      if (f.next && f.next.at.getTime() < window.to.getTime()) {
+        recovery.push((f.next.at.getTime() - f.failure.at.getTime()) / MINUTE)
+      }
     }
   }
 

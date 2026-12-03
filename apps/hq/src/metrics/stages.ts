@@ -27,8 +27,9 @@ const STAGE_OF: Partial<Record<string, StageName>> = {
 }
 
 /**
- * Each group's median is its own column, so the four medians do not sum to `signalToMerged` (the
- * median of the per-item totals, which also counts time outside these four states).
+ * Each stage's median is taken over its own column, and the median of a sum is not the sum of the
+ * medians: here 3.5 + 4.5 + 32.5 + 23.5 = 64, while the median of the per-item totals (which on
+ * the fixture equal each item's signal to merged) is 68.5.
  */
 export function computeStages(
   facts: SdlcFacts,

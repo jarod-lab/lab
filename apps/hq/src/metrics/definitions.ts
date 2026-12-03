@@ -16,7 +16,7 @@ export const METRIC_DEFINITIONS: Record<MetricId, string> = {
     "Median minutes from each change failure in the window to the same item's next merge; failures not yet recovered are counted in the note. Unit: minutes. Denominator: none (a median over change failures).",
   itemsResolved: "Transitions to done in the window. Unit: count. Denominator: none (a count).",
   leadTime:
-    "Median of an item's first merge minus the start of its first fix attempt, over items whose first merge is in the window. Unit: minutes. Denominator: none (a median over items merged in the window).",
+    "Median of an item's first merge minus the start of its first fix attempt, over items whose first merge is in the window; an item with no fix attempt started before its first merge counts in signal to merged but not here. Unit: minutes. Denominator: none (a median over items merged in the window).",
   signalToMerged:
     "Median of an item's first merge minus `item.createdAt`, over items whose first merge is in the window. Unit: minutes. Denominator: none (a median over items merged in the window).",
   deployFrequency:

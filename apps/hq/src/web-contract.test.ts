@@ -31,6 +31,7 @@ import {
   retryReplySchema,
   revertReplySchema,
   savedPolicyReplySchema,
+  sdlcViewSchema as sdlcViewSchemaWeb,
   sessionReplySchema,
   specDetailSchema,
   stateReplySchema,
@@ -72,6 +73,7 @@ import {
   specStrict,
   valueStrict,
 } from "../web/src/test/fake-intent"
+import { sdlcStrict } from "../web/src/test/fake-sdlc"
 import {
   createFakeHq,
   digestStrict,
@@ -93,6 +95,8 @@ import {
   policyFixture,
   proposalFixture,
   readinessFixture,
+  sdlcByRangeFixture,
+  sdlcFixture,
   specsFixture,
   workBoardFixture,
   workItemsFixture,
@@ -990,15 +994,52 @@ describe("the fake answers get_digest as hq does", () => {
   })
 })
 
-// get_sdlc: the real half of the contract row. The web client's schema, web `sdlcFixture` and the
-// fake's answer are Task 6's (`FakeHqState.sdlc`): it adds the fake to this row and compares
-// status, error code, body keys and the client's error kind, as the digest row above does. Until
-// then the row pins what the fake must match: the callers' statuses and codes, the 400 for a range
-// that is not one, and the exact top-level keys of the reply on rows written through the tables.
-describe("get_sdlc: the real answers the fake must match (Task 6 adds the fake)", () => {
+// get_sdlc: the real operation over the metrics fixture's rows and the fake over `sdlcFixture`,
+// compared on status, error code, body keys and the client's error kind, as the digest row above
+// does; plus the exact top-level keys of the real reply, the fixture equal to the real body value
+// for value, and the web client's schema holding both.
+describe("the fake answers get_sdlc as hq does", () => {
   let hq: Awaited<ReturnType<typeof createHqHarness>>
   const cookies = {} as Record<Caller, string>
   const fetchAs = (as: Caller, path: string) => harnessFetch(hq.app, cookies[as])(`${BASE}${path}`)
+  const get = (path: string, status: number, code: string | null, schema?: z.ZodType): Step => ({
+    method: "GET",
+    path: () => path,
+    schema,
+    status,
+    code,
+  })
+  const sdlcScenarios: Scenario[] = [
+    ...(["24h", "7d", "30d"] as const).map(
+      (range): Scenario => ({
+        name: `founder get_sdlc ${range}`,
+        as: "founder",
+        steps: [get(`/v1/sdlc?range=${range}`, 200, null, sdlcViewSchemaWeb)],
+      }),
+    ),
+    ...["?range=1y", "", "?range=24H", "?range="].map(
+      (q): Scenario => ({
+        name: `get_sdlc with ${q === "" ? "no range" : q} is 400`,
+        as: "founder",
+        steps: [get(`/v1/sdlc${q}`, 400, "BAD_REQUEST")],
+      }),
+    ),
+    {
+      name: "signed-out get_sdlc",
+      as: "signed-out",
+      steps: [get("/v1/sdlc?range=7d", 401, "UNAUTHORIZED")],
+    },
+    {
+      name: "non-founder get_sdlc",
+      as: "non-founder",
+      steps: [get("/v1/sdlc?range=7d", 403, "FORBIDDEN")],
+    },
+    {
+      name: "a write to /v1/sdlc is a 404",
+      as: "founder",
+      steps: [{ ...get("/v1/sdlc", 404, "NOT_FOUND"), method: "POST", body: {} }],
+    },
+  ]
 
   beforeAll(async () => {
     hq = await createHqHarness({
@@ -1014,23 +1055,20 @@ describe("get_sdlc: the real answers the fake must match (Task 6 adds the fake)"
     await hq.close()
   })
 
-  it.each([
-    ["signed-out", 401, "UNAUTHORIZED"],
-    ["non-founder", 403, "FORBIDDEN"],
-    ["founder", 200, null],
-  ] as const)("%s get_sdlc is %i", async (as, status, code) => {
-    const res = await fetchAs(as, "/v1/sdlc?range=7d")
-    expect(res.status).toBe(status)
-    const body = (await res.json()) as { error?: { code: string } }
-    expect(body.error?.code ?? null).toBe(code)
-  })
-
-  it("a range that is not one is 400 BAD_REQUEST for a founder", async () => {
-    for (const q of ["?range=1y", "", "?range=24H"]) {
-      const res = await fetchAs("founder", `/v1/sdlc${q}`)
-      expect(res.status, q).toBe(400)
-      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("BAD_REQUEST")
+  it.each(sdlcScenarios)("$name", async ({ as, steps }) => {
+    const real = await runSteps(steps, harnessFetch(hq.app, cookies[as]), "")
+    const fake = createFakeHq({ caller: as })
+    const faked = await runSteps(steps, fake.fetch, "")
+    const expected = {
+      statuses: steps.map((s) => s.status),
+      codes: steps.map((s) => s.code),
     }
+    expect({ statuses: real.statuses, codes: real.codes }).toEqual(expected)
+    expect({ statuses: faked.statuses, codes: faked.codes }).toEqual(expected)
+    expect(real.parsed.every(Boolean)).toBe(true)
+    expect(faked.parsed.every(Boolean)).toBe(true)
+    expect(faked.keys).toEqual(real.keys)
+    expect(faked.kinds).toEqual(real.kinds)
   })
 
   it("the founder's reply has the SdlcView keys, 14 tiles in four groups and the strict schema", async () => {
@@ -1061,6 +1099,34 @@ describe("get_sdlc: the real answers the fake must match (Task 6 adds the fake)"
     ])
     expect(view.groups.flatMap((g) => g.tiles)).toHaveLength(14)
     expect(view.sources.map((x) => x.source)).toHaveLength(5)
+  })
+
+  it.each(["24h", "7d", "30d"] as const)(
+    "the web schema parses the real %s reply and sdlcFixture equals it, value for value",
+    async (range) => {
+      const res = await fetchAs("founder", `/v1/sdlc?range=${range}`)
+      const body = await res.json()
+      expect(sdlcViewSchemaWeb.safeParse(body).success).toBe(true)
+      expect(sdlcStrict.safeParse(body).success).toBe(true)
+      expect(sdlcFixture(range)).toEqual(body)
+      expect(sdlcStrict.safeParse(sdlcFixture(range)).success).toBe(true)
+    },
+  )
+
+  it("the fake refuses a fixture hq would never send: an extra key, a missing tile, a bad range", () => {
+    const view = sdlcFixture("7d")
+    for (const bad of [
+      { ...view, extra: 1 },
+      {
+        ...view,
+        groups: view.groups.map((g, i) => (i === 0 ? { ...g, tiles: g.tiles.slice(1) } : g)),
+      },
+      { ...view, range: "1y" },
+    ]) {
+      expect(() => createFakeHq({ sdlc: { ...sdlcByRangeFixture(), "7d": bad as never } })).toThrow(
+        FakeHqError,
+      )
+    }
   })
 })
 

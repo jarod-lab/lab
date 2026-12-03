@@ -6,13 +6,14 @@ import { NavIcon } from "../components/nav-icon"
 import { NAV_ITEMS, NAV_KEYS } from "./nav"
 
 describe("nav", () => {
-  it("NAV_ITEMS holds Digest, Work, Intent, Approvals, Designs, Readiness, Runner & policy in NAV_KEYS order, with unique keys and paths", () => {
+  it("NAV_ITEMS holds Digest, Work, Intent, Approvals, Designs, SDLC, Readiness, Runner & policy in NAV_KEYS order, with unique keys and paths", () => {
     expect(NAV_ITEMS.map((item) => item.label)).toEqual([
       "Digest",
       "Work",
       "Intent",
       "Approvals",
       "Designs",
+      "SDLC",
       "Readiness",
       "Runner & policy",
     ])
@@ -22,6 +23,7 @@ describe("nav", () => {
       "/intent",
       "/approvals",
       "/designs",
+      "/sdlc",
       "/readiness",
       "/runner",
     ])
@@ -31,15 +33,27 @@ describe("nav", () => {
     expect(new Set(NAV_ITEMS.map((item) => item.to)).size).toBe(NAV_ITEMS.length)
   })
 
-  it("Readiness sits between Designs and Runner & policy, with its own key and icon and no badge", () => {
+  it("Readiness sits between SDLC and Runner & policy, with its own key and icon and no badge", () => {
     const keys = NAV_ITEMS.map((item) => item.key)
-    expect(keys.indexOf("readiness")).toBe(keys.indexOf("designs") + 1)
+    expect(keys.indexOf("readiness")).toBe(keys.indexOf("sdlc") + 1)
     expect(keys.indexOf("readiness")).toBe(keys.indexOf("runner") - 1)
     expect(NAV_ITEMS.find((item) => item.key === "readiness")).toEqual({
       key: "readiness",
       label: "Readiness",
       to: "/readiness",
       icon: "readiness",
+    })
+  })
+
+  it("SDLC sits between Designs and Readiness, with its own key and icon and no badge", () => {
+    const keys = NAV_ITEMS.map((item) => item.key)
+    expect(keys.indexOf("sdlc")).toBe(keys.indexOf("designs") + 1)
+    expect(keys.indexOf("sdlc")).toBe(keys.indexOf("readiness") - 1)
+    expect(NAV_ITEMS.find((item) => item.key === "sdlc")).toEqual({
+      key: "sdlc",
+      label: "SDLC",
+      to: "/sdlc",
+      icon: "sdlc",
     })
   })
 

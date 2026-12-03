@@ -916,6 +916,13 @@ export function autonomyPolicyFixture(
         "Sentry MCP, read only",
         "PostHog MCP, read only",
       ],
+      guardrails: {
+        changeFailRate: { kind: "guardrail", direction: "max", limit: 10 },
+        reworkRate: { kind: "guardrail", direction: "max", limit: 10 },
+        failedRecovery: { kind: "target", direction: "max", limit: 15 },
+        attemptsPerFix: { kind: "target", direction: "max", limit: 1.5 },
+        stillResolved24h: { kind: "guardrail", direction: "min", limit: 85 },
+      },
     },
     updatedAt: null,
     updatedBy: null,

@@ -10,6 +10,7 @@ import {
   SIGNAL_CLASSES,
   type SignalClass,
 } from "../../../src/policy/constants"
+import { GUARDRAIL_IDS, type GuardrailId } from "../../../src/policy/guardrails"
 
 import {
   commentState,
@@ -356,6 +357,25 @@ export const policyConfigSchema = z.object({
     ) as Record<NotificationEvent, z.ZodEnum<{ push: "push"; digest: "digest"; off: "off" }>>,
   ),
   sandboxTools: z.array(z.string()),
+  guardrails: z.object(
+    Object.fromEntries(
+      GUARDRAIL_IDS.map((id) => [
+        id,
+        z.object({
+          kind: z.enum(["guardrail", "target"]),
+          direction: z.enum(["max", "min"]),
+          limit: z.number(),
+        }),
+      ]),
+    ) as Record<
+      GuardrailId,
+      z.ZodObject<{
+        kind: z.ZodEnum<{ guardrail: "guardrail"; target: "target" }>
+        direction: z.ZodEnum<{ max: "max"; min: "min" }>
+        limit: z.ZodNumber
+      }>
+    >,
+  ),
 })
 export type PolicyConfigView = z.infer<typeof policyConfigSchema>
 

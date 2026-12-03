@@ -23,7 +23,7 @@ describe("the metrics are pure", () => {
   })
 
   for (const file of sources) {
-    it(`${file} value-imports only siblings, zod, @lab/errors and policy/guardrails`, () => {
+    it(`${file} value-imports only siblings, zod, @lab/errors, policy/guardrails and data/money`, () => {
       const text = readFileSync(`${dir}${file}`, "utf8")
       // Type imports (`import type ...`, and `export type ... from`) may come from anywhere.
       const specs = [
@@ -32,7 +32,12 @@ describe("the metrics are pure", () => {
       ].map((m) => m[1] ?? "")
       for (const spec of specs) {
         const ok =
-          spec.startsWith("./") || spec === "../policy/guardrails" || ALLOWED_PACKAGES.has(spec)
+          spec.startsWith("./") ||
+          spec === "../policy/guardrails" ||
+          // Task 4: money in USD goes through unitsToUsd (data/money.ts imports only @lab/errors
+          // and does no I/O); this one path is the only addition to the allowed value imports.
+          spec === "../data/money" ||
+          ALLOWED_PACKAGES.has(spec)
         expect(ok, `${file} imports ${spec}`).toBe(true)
       }
       expect(text).not.toMatch(

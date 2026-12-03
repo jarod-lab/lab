@@ -3,7 +3,8 @@
 import { REWORK_DAYS, RESOLVED_AFTER_HOURS } from "./constants"
 import { inWindow } from "./range"
 import { meanOf, roundTo } from "./stats"
-import { changeFailures, eventsByItem, type Scope } from "./time"
+import { unitsToUsd } from "../data/money"
+import { changeFailures, eventsByItem, isMerge, type Scope } from "./time"
 import type { RangeBounds, SdlcFacts } from "./types"
 
 type Event = SdlcFacts["events"][number]
@@ -32,9 +33,6 @@ export type RateMetricId =
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
-// Cost is integer units of $0.0001 (data/money.ts); metrics cannot import it (purity), so the
-// scale is restated here. unitsToUsd is units / 10_000, exactly.
-const UNITS_PER_USD = 10_000
 
 const noData = (): RateMetric => ({ state: "no_data", value: null, n: null, note: "" })
 const valueOf = (value: number, n: number | null, places: number, note = ""): RateMetric => ({
@@ -67,7 +65,6 @@ export function restrictItems(
   }
 }
 
-const isMerge = (e: Event) => e.kind === "transition" && e.reason === "pull_request_merged"
 const isDone = (e: Event) => e.kind === "transition" && e.toState === "done"
 const isReopen = (e: Event) => e.kind === "transition" && e.toState === "reopened"
 
@@ -134,7 +131,11 @@ const TOUCH_KINDS = new Set<Event["kind"]>([
 function touchesOf(item: SdlcFacts["items"][number], events: Event[], to: Date): number {
   const before = events.filter((e) => e.at.getTime() < to.getTime())
   let touches = before.filter(
-    (e) => e.actor === "founder" && (e.kind === "transition" || TOUCH_KINDS.has(e.kind)),
+    (e) =>
+      e.actor === "founder" &&
+      // Phase 4 writes a revert as a founder transition (reason revert_requested) plus a founder
+      // revert_requested event: the event is the touch, the paired transition is not a second one.
+      ((e.kind === "transition" && e.reason !== "revert_requested") || TOUCH_KINDS.has(e.kind)),
   ).length
   const merged = before.some(isMerge)
   const approved = before.some((e) => e.actor === "founder" && e.kind === "merge_approved")
@@ -226,6 +227,7 @@ export function computeRateMetrics(
   let withFix = 0
   for (const item of f.items) {
     if (item.source === "manual" || !inWindow(item.createdAt, window)) continue
+    // A fix attempt that is requested but not started yet is still "got a fix attempt".
     const hasFix = (fixes.get(item.id) ?? []).some(
       (a) => a.startedAt === null || a.startedAt.getTime() < window.to.getTime(),
     )
@@ -247,6 +249,8 @@ export function computeRateMetrics(
   let estimated = 0
   for (const a of f.attempts) {
     if (!res.ids.has(a.itemId)) continue
+    // An attempt that started at or after `to` is not read (as in the time metrics).
+    if (a.startedAt !== null && a.startedAt.getTime() >= window.to.getTime()) continue
     if (a.costUnits === null) noRun++
     else units += a.costUnits
     if (a.costEstimated) estimated++
@@ -260,7 +264,7 @@ export function computeRateMetrics(
     res.ids.size === 0
       ? { ...noData(), estimated: false }
       : {
-          ...valueOf(units / UNITS_PER_USD / res.ids.size, res.ids.size, 2, costNote),
+          ...valueOf(unitsToUsd(units) / res.ids.size, res.ids.size, 2, costNote),
           estimated: estimated > 0,
         }
 

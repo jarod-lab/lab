@@ -65,7 +65,7 @@ export function changeFailures(sorted: Event[]): ChangeFailure[] {
 const MINUTE = 60_000
 const DAY = 24 * 3_600_000
 
-const isMerge = (e: Event) => e.kind === "transition" && e.reason === "pull_request_merged"
+export const isMerge = (e: Event) => e.kind === "transition" && e.reason === "pull_request_merged"
 
 /** The items a scope keeps: all, or those whose signal source is the class. */
 export function scopedItems(facts: SdlcFacts, scope?: Scope): Item[] {

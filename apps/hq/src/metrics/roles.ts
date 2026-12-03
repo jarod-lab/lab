@@ -43,7 +43,11 @@ export function computeRoles(facts: SdlcFacts, window: Window): SdlcView["roles"
       detail: [{ label: "Went on to a fix", count: wentOn }],
     },
     { role: "fixer", count: fixes.length, detail: [{ label: "Approved", count: approved }] },
-    { role: "reviewer", count: reviews.length, detail: [{ label: "Rejected", count: rejected }] },
+    {
+      role: "reviewer",
+      count: reviews.length,
+      detail: [{ label: "Not approved", count: rejected }],
+    },
     {
       role: "verifier",
       count: closed.length,

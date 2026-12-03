@@ -218,6 +218,31 @@ describe("the join with Task 3 on the fixture", () => {
   })
 })
 
+describe("honest empty and group text", () => {
+  it("every tile on empty facts has n null and is not lowSample", () => {
+    const { now } = sdlcFixture()
+    const empty: SdlcFacts = {
+      items: [],
+      events: [],
+      attempts: [],
+      goals: [],
+      connected: { sources: [], deploys: false },
+    }
+    const v = computeSdlc(empty, { range: "7d", now, guardrails: DEFAULT_GUARDRAILS })
+    const tiles = v.groups.flatMap((g) => g.tiles)
+    expect(tiles).toHaveLength(14)
+    for (const t of tiles) expect(t, t.id).toMatchObject({ n: null, lowSample: false })
+  })
+  it("the four group subtitles", () => {
+    expect(view().groups.map((g) => g.sub)).toEqual([
+      "Guardrails. Tuning may never trade these for speed.",
+      "The speed measures. Lead time counts from the first fix attempt, signal to merged from the signal.",
+      "Whether the agents earn their keep.",
+      "Did the problem actually go away.",
+    ])
+  })
+})
+
 describe("previous period and trend", () => {
   const prevFacts = (): SdlcFacts => ({
     items: [

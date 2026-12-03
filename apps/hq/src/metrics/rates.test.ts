@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 
-import { toUnits } from "../data/money"
+import { toUnits, unitsToUsd } from "../data/money"
 import { sdlcFixture } from "./fixture"
 import { computeRateMetrics, resolvedSeries, scopeFacts } from "./rates"
 import { rangeBounds } from "./range"
@@ -104,6 +104,32 @@ describe("rates on the fixture (7d)", () => {
     )
     expect(computeRateMetrics(f, WINDOW).touchesPerItem.value).toBe(2)
   })
+  it("a founder revert is one touch: the transition and the event Phase 4 writes together", () => {
+    const f = empty()
+    f.items.push({ ...itemOf("A"), mergedByPolicy: true })
+    const at = iso("2032-01-03T11:00")
+    f.events.push(
+      merge("A", iso("2032-01-03T10:00")),
+      doneEv("A", iso("2032-01-03T10:30")),
+      evt("A", at, {
+        fromState: "done",
+        toState: "reopened",
+        reason: "revert_requested",
+        actor: "founder",
+      }),
+      evt("A", new Date(at.getTime() + 1), { kind: "revert_requested", actor: "founder" }),
+    )
+    expect(computeRateMetrics(f, WINDOW).touchesPerItem.value).toBe(1)
+  })
+  it("an estimated cost is flagged and named in the note", () => {
+    const { facts } = sdlcFixture()
+    const attempts = facts.attempts.map((a) =>
+      a.id === "a-1-fix" ? { ...a, costEstimated: true } : a,
+    )
+    const m = computeRateMetrics({ ...facts, attempts }, WINDOW).costPerResolved
+    expect(m.estimated).toBe(true)
+    expect(m.note).toContain("estimate")
+  })
   it("attemptsPerFix is 1.5 over 4 items and the note carries the 25% first-try rejection", () => {
     const m = metrics().attemptsPerFix
     expect(m).toMatchObject({ state: "value", value: 1.5, n: 4 })
@@ -115,7 +141,7 @@ describe("rates on the fixture (7d)", () => {
   it("costPerResolved is 1.33 USD over 3, not estimated, and the note counts attempts with no run", () => {
     const m = metrics().costPerResolved
     expect(m).toMatchObject({ state: "value", value: 1.33, n: 3, estimated: false })
-    expect(m.value).toBe(Math.round((toUnits(4) / 3 / 10_000) * 100) / 100)
+    expect(m.value).toBe(Math.round((unitsToUsd(toUnits(4)) / 3) * 100) / 100)
     expect(m.note).toMatch(/3 attempts? (have|has) no run cost/)
   })
   it("stillResolved24h is 100 over 3", () => {
@@ -177,7 +203,7 @@ describe("boundaries and honesty", () => {
     expect(mk(WINDOW.from)).toBe(1)
     expect(mk(WINDOW.to)).toBeNull()
   })
-  it("a failure after the next merge, after 7 days or at `to` is not this merge's", () => {
+  it("a failure after the next merge or at `to` is not this merge's", () => {
     const mk = (extra: Event[]) => {
       const f = empty()
       f.items.push(itemOf("A"))
@@ -186,10 +212,33 @@ describe("boundaries and honesty", () => {
     }
     const revert = (at: string) => evt("A", iso(at), { kind: "revert_requested", actor: "founder" })
     expect(mk([revert("2032-01-03T11:00")])).toBe(100)
-    expect(mk([revert("2032-01-10T10:00")])).toBe(0) // exactly 7 days later is inside
-    expect(mk([revert("2032-01-10T10:01")])).toBe(0)
     expect(mk([merge("A", iso("2032-01-03T10:30")), revert("2032-01-03T11:00")])).toBe(50)
     expect(mk([revert("2032-01-08T12:30")])).toBe(0) // at `to`
+  })
+  // The window ends long after the 7 days, so the 7-day rule alone decides.
+  describe("the 7-day rule", () => {
+    const wide = { from: WINDOW.from, to: new Date("2032-01-20T00:00:00.000Z") }
+    const mergeAt = new Date("2032-01-03T10:00:00.000Z")
+    const after = (ms: number) => new Date(mergeAt.getTime() + 7 * 86_400_000 + ms)
+    const run = (e: (at: Date) => Event) => {
+      const f = empty()
+      f.items.push(itemOf("A"))
+      f.events.push(merge("A", mergeAt))
+      return (at: Date) => {
+        const g = { ...f, events: [...f.events, e(at)] }
+        return computeRateMetrics(g, wide)
+      }
+    }
+    it("a failure exactly 7 days after the merge counts, 1 ms later does not", () => {
+      const m = run((at) => evt("A", at, { kind: "revert_requested", actor: "founder" }))
+      expect(m(after(0)).changeFailRate.value).toBe(100)
+      expect(m(after(1)).changeFailRate.value).toBe(0)
+    })
+    it("rework exactly 7 days after the merge counts, 1 ms later does not", () => {
+      const m = run((at) => reopen("A", at, "recurrence"))
+      expect(m(after(0)).reworkRate.value).toBe(100)
+      expect(m(after(1)).reworkRate.value).toBe(0)
+    })
   })
   it("unordered input events give the same values", () => {
     const { facts } = sdlcFixture()

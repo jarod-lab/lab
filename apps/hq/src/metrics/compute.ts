@@ -41,10 +41,11 @@ export interface TimeDeps {
 }
 
 const GROUP_SUBS: Record<(typeof METRIC_GROUPS)[number]["id"], string> = {
-  instability: "How often a merged change fails or comes back",
-  throughput: "How much lands, and how fast",
-  efficiency: "What each resolved item costs in people, attempts and money",
-  outcome: "Whether fixes hold and signals get acted on",
+  instability: "Guardrails. Tuning may never trade these for speed.",
+  throughput:
+    "The speed measures. Lead time counts from the first fix attempt, signal to merged from the signal.",
+  efficiency: "Whether the agents earn their keep.",
+  outcome: "Did the problem actually go away.",
 }
 
 const DEPLOY_NOTE = "No deploy source is connected"
@@ -85,7 +86,8 @@ export function createCompute(deps: TimeDeps) {
         const t = time[id as TimeMetricId]
         const note =
           id === "failedRecovery" ? unrecoveredNote(facts, window, scope) : (t.note ?? "")
-        out[id] = { state: t.state, value: t.value, n: t.n, note }
+        // No data has no sample: Task 3 reports n 0 there, the view says null.
+        out[id] = { state: t.state, value: t.value, n: t.state === "value" ? t.n : null, note }
       } else {
         const r = rates[id as RateMetricId]
         out[id] = { state: r.state, value: r.value, n: r.n, note: r.note }
@@ -134,7 +136,7 @@ export function createCompute(deps: TimeDeps) {
         value: m.value,
         unit: METRIC_UNITS[id],
         n: m.n,
-        lowSample: m.n !== null && m.n < LOW_SAMPLE,
+        lowSample: m.state === "value" && m.n !== null && m.n < LOW_SAMPLE,
         previous: prevValue,
         trend: m.state === "value" ? trendOf(id, m.value, prevValue) : null,
         guardrail:

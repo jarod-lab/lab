@@ -23,9 +23,9 @@ describe("computeRoles on the fixture", () => {
     expect(of("fixer")?.count).toBe(6)
     expect(of("fixer")?.detail).toEqual([{ label: "Approved", count: 5 }])
   })
-  it("reviewer is 6 of which 1 rejected", () => {
+  it("reviewer is 6 of which 1 not approved (the plan's rejected)", () => {
     expect(of("reviewer")?.count).toBe(6)
-    expect(of("reviewer")?.detail).toEqual([{ label: "Rejected", count: 1 }])
+    expect(of("reviewer")?.detail).toEqual([{ label: "Not approved", count: 1 }])
   })
   it("verifier is the window_closed events only: 4, 1 failed, 0 reverted", () => {
     expect(of("verifier")?.count).toBe(4)

@@ -15,6 +15,7 @@ import { sdlcOperations } from "./sdlc"
 import { defineOperation, type HqDeps } from "./shared"
 import { spendOperations } from "./spend"
 import { statusOperations } from "./status"
+import { tuningOperations } from "./tuning"
 import { workAttemptOperations } from "./work-attempts"
 import { workFounderOperations } from "./work-founder"
 import { workReadOperations } from "./work-read"
@@ -61,6 +62,7 @@ export function createHqOperations(deps: HqDeps) {
     ...sdlcOperations(deps),
     ...spendOperations(deps),
     ...statusOperations(deps),
+    ...tuningOperations(deps),
     ...workAttemptOperations(deps),
     ...workFounderOperations(deps),
     ...workReadOperations(deps),

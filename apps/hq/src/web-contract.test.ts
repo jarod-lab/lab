@@ -1064,6 +1064,93 @@ describe("get_sdlc: the real answers the fake must match (Task 6 adds the fake)"
   })
 })
 
+// create_experiment and decide_experiment: the real half of the contract row. The web client, its
+// schemas and the fake's answers are Task 14's; until then this pins what the fake must match: the
+// callers' statuses and codes, the 400s of the caps, the keys of the reply and a decision's states.
+describe("create_experiment and decide_experiment: the real answers the fake must match (Task 14 adds the fake)", () => {
+  let hq: Awaited<ReturnType<typeof createHqHarness>>
+  const cookies = {} as Record<Caller, string>
+  const send = (as: Caller, path: string, body: unknown) =>
+    harnessFetch(hq.app, cookies[as])(`${BASE}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    })
+  const draft = {
+    title: "Fewer attempts a day",
+    hypothesis: "A tighter daily cap loses no merged work",
+    changes: [{ path: "attempts.perDay", after: 20 }],
+    primaryMetric: "changeFailRate",
+    guardrails: [{ id: "changeFailRate" }],
+    window: { kind: "items", n: 15 },
+  }
+
+  beforeAll(async () => {
+    hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    cookies.founder = (await hq.signUp("founder@example.com")).cookie
+    cookies["non-founder"] = (await hq.signUp("someone@example.com")).cookie
+    cookies["signed-out"] = ""
+  })
+  afterAll(async () => {
+    await hq.close()
+  })
+
+  it.each([
+    ["signed-out", 401, "UNAUTHORIZED"],
+    ["non-founder", 403, "FORBIDDEN"],
+  ] as const)("%s create_experiment and decide_experiment are %i", async (as, status, code) => {
+    for (const [path, body] of [
+      ["/v1/experiments", draft],
+      ["/v1/experiments/x/decision", { experimentId: "x", decision: "revert" }],
+    ] as const) {
+      const res = await send(as, path, body)
+      expect(res.status, path).toBe(status)
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(code)
+    }
+  })
+
+  it("a founder's start answers 200 with exactly the five keys, and the same path again is 409", async () => {
+    const res = await send("founder", "/v1/experiments", draft)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as Record<string, unknown>
+    expect(Object.keys(body).sort()).toEqual(
+      ["experimentId", "number", "policyVersion", "status", "widening"].sort(),
+    )
+    expect(body).toMatchObject({ number: 1, status: "running", policyVersion: 1, widening: false })
+    const again = await send("founder", "/v1/experiments", draft)
+    expect(again.status).toBe(409)
+    expect(((await again.json()) as { error: { code: string } }).error.code).toBe("CONFLICT")
+    // a decision: keep from running is 409, an unknown id 404, a bad decision and a long note 400, revert 200
+    const id = body.experimentId as string
+    const decision = (b: object) => send("founder", `/v1/experiments/${id}/decision`, b)
+    expect((await decision({ experimentId: id, decision: "keep" })).status).toBe(409)
+    expect((await decision({ experimentId: id, decision: "maybe" })).status).toBe(400)
+    expect(
+      (await decision({ experimentId: id, decision: "revert", note: "n".repeat(301) })).status,
+    ).toBe(400)
+    const other = crypto.randomUUID()
+    expect(
+      (
+        await send("founder", `/v1/experiments/${other}/decision`, {
+          experimentId: other,
+          decision: "revert",
+        })
+      ).status,
+    ).toBe(404)
+    const reverted = await decision({ experimentId: id, decision: "revert" })
+    expect(reverted.status).toBe(200)
+    expect(await reverted.json()).toEqual({ status: "reverted" })
+  })
+
+  it("a 121-character title and a 501-character hypothesis are 400 BAD_REQUEST for a founder, never 500", async () => {
+    for (const over of [{ title: "t".repeat(121) }, { hypothesis: "h".repeat(501) }]) {
+      const res = await send("founder", "/v1/experiments", { ...draft, ...over })
+      expect(res.status).toBe(400)
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("BAD_REQUEST")
+    }
+  })
+})
+
 // get_factory_status: the real operation over rows that make factoryStatusFixture, and the fake
 // over the fixture, compared on status, error code, body keys and the client's error kind.
 describe("the fake answers get_factory_status as hq does", () => {

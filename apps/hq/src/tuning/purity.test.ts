@@ -45,6 +45,7 @@ describe("the tuning rules are pure", () => {
       expect(text).not.toMatch(
         /\bDate\.now\b|new Date\(\s*\)|\bMath\.random\b|\bprocess\.|\bfetch\(|\bsetTimeout\b/,
       )
+      expect(text).not.toMatch(/\bimport\s*\(|\brequire\s*\(/)
       expect(text).not.toMatch(/node:|\bconsole\./)
     })
   }

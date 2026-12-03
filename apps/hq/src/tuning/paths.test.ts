@@ -1,34 +1,15 @@
 import { describe, expect, it } from "vitest"
 
+import { buildEnforcement } from "../data/policy"
 import { SYSTEM_SAVE_PATHS } from "../policy/constants"
+import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import type { FounderDecisions } from "../policy/types"
 import { classifyChange, isCandidatePath, isExperimentPath, isWidening } from "./paths"
 import type { PolicyEnforcement } from "./types"
 
 // The shipped state: only the attempt budgets are enforced, auto-merge is undecided.
-const shippedEnforcement: PolicyEnforcement = {
-  attemptsPerItem: "enforced",
-  attemptsPerDay: "enforced",
-  autonomy: "recorded",
-  turnLimit: "recorded",
-  timeoutMinutes: "recorded",
-  headroomReserve: "recorded",
-  notifications: "recorded",
-  sandboxTools: "recorded",
-}
-const shippedDecisions: FounderDecisions = {
-  levelCeiling: {
-    github_issue: "open_pr",
-    ci_failure: "open_pr",
-    manual: "open_pr",
-    sentry: "open_pr",
-    posthog: "open_pr",
-    readiness_setup: "open_pr",
-  },
-  autoDispatch: { allowed: false },
-  autoMerge: { allowed: false, tiers: [] },
-  defaultAfterTimeout: { allowed: false },
-}
+const shippedEnforcement: PolicyEnforcement = buildEnforcement(false)
+const shippedDecisions: FounderDecisions = FOUNDER_DECISIONS
 const ctx = { enforcement: shippedEnforcement, decisions: shippedDecisions }
 
 describe("isCandidatePath", () => {

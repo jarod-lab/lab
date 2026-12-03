@@ -87,6 +87,8 @@ export function evaluateExperiment(i: EvalInput): EvalResult {
   const improved = lower ? pv <= baseline : pv >= baseline
   if (exp.widening) return result("await_founder", "a widening is kept only by a founder")
   if (!exp.autoKeep) return result("await_founder", "auto-keep is off")
+  // Fail closed: worse than the baseline but inside the tolerance is neither a regression (revert)
+  // nor an improvement (keep), so a founder decides. The reason reads "slightly worse than".
   if (!improved) {
     return result("await_founder", `${exp.primaryMetric} is ${pv}, slightly worse than ${baseline}`)
   }

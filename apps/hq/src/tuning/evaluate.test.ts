@@ -211,8 +211,28 @@ describe("evaluateExperiment: the verdict at the end of the window", () => {
     expect(hi(120).verdict).toBe("keep")
   })
 
+  it("the regression boundary is relative to the baseline, lower and higher", () => {
+    const at = (v: number, baseline: number, dir: "lower" | "higher") =>
+      evaluateExperiment(
+        input({
+          exp: { primaryDirection: dir, baselinePrimary: baseline },
+          measured: { concluded: 15, metrics: withPrimary(v, 15) },
+        }),
+      ).verdict
+    expect(at(5.5, 5, "lower")).not.toBe("revert_regressed")
+    expect(at(5.51, 5, "lower")).toBe("revert_regressed")
+    expect(at(90, 100, "higher")).not.toBe("revert_regressed")
+    expect(at(89.9, 100, "higher")).toBe("revert_regressed")
+  })
+
+  it("a value equal to the baseline keeps", () => {
+    expect(done(10).verdict).toBe("keep")
+  })
+
   it("worse than the baseline but inside the tolerance waits for a founder", () => {
-    expect(done(10.5).verdict).toBe("await_founder")
+    const r = done(10.5)
+    expect(r.verdict).toBe("await_founder")
+    expect(r.reason).toContain("slightly worse than")
   })
 
   it("no baseline, or no primary value, waits for a founder", () => {

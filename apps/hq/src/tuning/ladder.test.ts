@@ -1,24 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import { DEFAULT_POLICY } from "../policy/defaults"
+import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import type { FounderDecisions, PolicyConfig, SignalClass, UnlockRow } from "../policy/types"
 import { ladderOf } from "./ladder"
 import type { LadderItem } from "./types"
 
-// The shipped founder decisions, written out: tuning/ never imports the decisions module.
-const SHIPPED: FounderDecisions = {
-  levelCeiling: {
-    github_issue: "open_pr",
-    ci_failure: "open_pr",
-    manual: "open_pr",
-    sentry: "open_pr",
-    posthog: "open_pr",
-    readiness_setup: "open_pr",
-  },
-  autoDispatch: { allowed: false },
-  autoMerge: { allowed: false, tiers: [] },
-  defaultAfterTimeout: { allowed: false },
-}
+const SHIPPED: FounderDecisions = FOUNDER_DECISIONS
 const OPEN: FounderDecisions = {
   ...SHIPPED,
   levelCeiling: { ...SHIPPED.levelCeiling, github_issue: "auto_merge", ci_failure: "auto_merge" },
@@ -39,10 +27,8 @@ const at = (cls: SignalClass, level: PolicyConfig["autonomy"][SignalClass]): Pol
 })
 
 const NOW = Date.parse("2026-12-01T00:00:00Z")
-let n = 0
 // Newest first when `i` is small: item i is created i days before NOW.
 const item = (i: number, o: Partial<LadderItem> = {}): LadderItem => {
-  n += 1
   return {
     itemId: `item-${i}`,
     displayId: `#${100 - i}`,
@@ -188,9 +174,14 @@ describe("ladderOf: auto_merge", () => {
     expect(one.progress.label).toBe("1 of 2 used")
     const old = run(
       "auto_merge",
-      many(25, (i) => (i === 4 || i === 21 ? { reopenedAfterMerge: true } : {})),
+      many(25, (i) => (i === 4 || i === 20 ? { reopenedAfterMerge: true } : {})),
     )
     expect(old.demotionDue).toBe(false)
+    const edge = run(
+      "auto_merge",
+      many(25, (i) => (i === 4 || i === 19 ? { reopenedAfterMerge: true } : {})),
+    )
+    expect(edge.demotionDue).toBe(true)
   })
 
   it("only the other levels never demote", () => {
@@ -226,6 +217,27 @@ describe("ladderOf: edges", () => {
     expect(e.rule).toMatch(/fixed ceiling/i)
   })
 
+  it("a class at its hard ceiling with decisions allowing more is not eligible", () => {
+    const e = ladderOf({
+      cls: "readiness_setup",
+      policy: at("readiness_setup", "open_pr"),
+      decisions: {
+        ...OPEN,
+        levelCeiling: { ...OPEN.levelCeiling, readiness_setup: "auto_merge" },
+      },
+      unlocks: reached,
+      connected: true,
+      items: many(30),
+    })
+    expect(e).toMatchObject({
+      level: "open_pr",
+      eligible: false,
+      nextLevel: null,
+      blockedBy: "founder_decision",
+    })
+    expect(e.rule).toMatch(/fixed ceiling/i)
+  })
+
   it("a policy level the founders' ceiling clamps reads the clamped level", () => {
     const e = run("auto_merge", many(3), { decisions: SHIPPED })
     expect(e.level).toBe("open_pr")
@@ -244,6 +256,5 @@ describe("ladderOf: edges", () => {
     expect(e.cls).toBe("github_issue")
     expect(e.label).toBe("GitHub issues")
     expect(e.rule.length).toBeGreaterThan(0)
-    expect(n).toBeGreaterThan(0)
   })
 })

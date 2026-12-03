@@ -68,6 +68,13 @@ export function ladderOf(i: {
     }
   }
 
+  // A next level above the code's hard ceiling is never promotable, whatever else allows it.
+  const ceiling = HARD_CEILING[cls]
+  const stepUp = NEXT[eff.level]
+  if (stepUp !== null && ceiling !== undefined && LEVEL_INDEX[stepUp] > LEVEL_INDEX[ceiling]) {
+    fixedCeiling = true
+  }
+
   if (fixedCeiling) {
     return {
       ...base,

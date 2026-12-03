@@ -20,6 +20,7 @@ export function tunerRules(i: {
 }): TunerCandidate[] {
   const out: TunerCandidate[] = []
 
+  // R1 generalises the plan's "3 to 2" (perItem >= 3 -> perItem - 1); it only ever narrows.
   // R1: no approved item needed a third attempt, so a third is idle headroom.
   const { approved, needed } = i.thirdAttempt
   const perItem = i.policy.attempts.perItem
@@ -51,7 +52,15 @@ export function tunerRules(i: {
     })
   }
 
-  return out.filter((c) => c.changes.every((ch) => isExperimentPath(ch.path, i.ctx)))
+  return keepExperimentCandidates(out, i.ctx)
+}
+
+/** Drops every candidate with a change whose path no enforcement or decision backs. */
+export function keepExperimentCandidates(
+  cands: readonly TunerCandidate[],
+  ctx: { enforcement: PolicyEnforcement; decisions: FounderDecisions },
+): TunerCandidate[] {
+  return cands.filter((c) => c.changes.every((ch) => isExperimentPath(ch.path, ctx)))
 }
 
 /** The deterministic text. The only implementation. */

@@ -4,35 +4,16 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import type { SdlcView } from "../metrics/types"
+import { buildEnforcement } from "../data/policy"
 import { DEFAULT_POLICY } from "../policy/defaults"
+import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import type { FounderDecisions } from "../policy/types"
 import { TUNER_RATIONALE_MODE } from "./constants"
-import { rationaleOf, tunerRules } from "./tuner"
-import type { PolicyEnforcement } from "./types"
+import { keepExperimentCandidates, rationaleOf, tunerRules } from "./tuner"
+import type { PolicyEnforcement, TunerCandidate } from "./types"
 
-const decisions: FounderDecisions = {
-  levelCeiling: {
-    github_issue: "open_pr",
-    ci_failure: "open_pr",
-    manual: "open_pr",
-    sentry: "open_pr",
-    posthog: "open_pr",
-    readiness_setup: "open_pr",
-  },
-  autoDispatch: { allowed: false },
-  autoMerge: { allowed: false, tiers: [] },
-  defaultAfterTimeout: { allowed: false },
-}
-const enforcement: PolicyEnforcement = {
-  attemptsPerItem: "enforced",
-  attemptsPerDay: "enforced",
-  autonomy: "recorded",
-  turnLimit: "recorded",
-  timeoutMinutes: "recorded",
-  headroomReserve: "recorded",
-  notifications: "recorded",
-  sandboxTools: "recorded",
-}
+const decisions: FounderDecisions = FOUNDER_DECISIONS
+const enforcement: PolicyEnforcement = buildEnforcement(false)
 const ctx = { enforcement, decisions }
 
 function sdlc(state: "within" | "breached" | "watch" = "within"): SdlcView {
@@ -80,6 +61,10 @@ describe("tunerRules R1: a third attempt nobody needed", () => {
     expect(isWidening(c?.changes ?? [])).toBe(false)
   })
 
+  it("exactly 10 approved proposes", () => {
+    expect(tunerRules({ ...base, thirdAttempt: { approved: 10, needed: 0 } })).toHaveLength(1)
+  })
+
   it("fewer than 10 approved proposes nothing", () => {
     expect(tunerRules({ ...base, thirdAttempt: { approved: 9, needed: 0 } })).toEqual([])
   })
@@ -117,6 +102,12 @@ describe("tunerRules R2: the daily attempt limit keeps refusing", () => {
     ).toHaveLength(1)
   })
 
+  it("caps the step at the bound: 195 goes to 200", () => {
+    const policy = { ...DEFAULT_POLICY, attempts: { ...DEFAULT_POLICY.attempts, perDay: 195 } }
+    const [c] = tunerRules({ ...base, policy, refusals7d: { dailyAttempts: 3 } })
+    expect(c?.changes).toEqual([{ path: "attempts.perDay", before: 195, after: 200 }])
+  })
+
   it("never proposes past the bound", () => {
     const policy = { ...DEFAULT_POLICY, attempts: { ...DEFAULT_POLICY.attempts, perDay: 200 } }
     expect(tunerRules({ ...base, policy, refusals7d: { dailyAttempts: 9 } })).toEqual([])
@@ -124,9 +115,8 @@ describe("tunerRules R2: the daily attempt limit keeps refusing", () => {
 })
 
 describe("tunerRules: the context", () => {
-  it("drops a candidate whose path is not an experiment path under ctx", () => {
+  it("proposes attempts.perItem whatever its enforcement key reads", () => {
     const recorded = { ...enforcement, attemptsPerItem: "recorded" as const }
-    // attempts.perItem is enforced by definition: the same input still proposes it.
     expect(
       tunerRules({
         ...base,
@@ -147,6 +137,40 @@ describe("tunerRules: the context", () => {
       "tuner:attempts.perItem:3-2",
       "tuner:attempts.perDay:40-50",
     ])
+  })
+})
+
+describe("keepExperimentCandidates", () => {
+  const cand = (path: string): TunerCandidate => ({
+    dedupeKey: `tuner:${path}:1-2`,
+    title: "t",
+    evidence: "e",
+    risk: "r",
+    changes: [{ path, before: 60, after: 50 }],
+  })
+  it("drops a candidate whose path is not an experiment path under ctx and keeps it when enforced", () => {
+    const turn = cand("attempts.turnLimit")
+    expect(keepExperimentCandidates([turn], ctx)).toEqual([])
+    const on = { ...ctx, enforcement: { ...enforcement, turnLimit: "enforced" as const } }
+    expect(keepExperimentCandidates([turn], on)).toEqual([turn])
+  })
+
+  it("keeps the experiment paths and drops the rest of a mixed list", () => {
+    const keep = cand("attempts.perDay")
+    expect(
+      keepExperimentCandidates([cand("sandboxTools"), keep, cand("headroomReservePercent")], ctx),
+    ).toEqual([keep])
+  })
+
+  it("drops a candidate if any of its changes is not an experiment path", () => {
+    const mixed: TunerCandidate = {
+      ...cand("attempts.perDay"),
+      changes: [
+        { path: "attempts.perDay", before: 40, after: 50 },
+        { path: "attempts.turnLimit", before: 60, after: 50 },
+      ],
+    }
+    expect(keepExperimentCandidates([mixed], ctx)).toEqual([])
   })
 })
 
@@ -175,6 +199,7 @@ describe("no model path", () => {
         /from\s+["'](ai|@ai-sdk\/[^"']*|@anthropic-ai\/[^"']*|openai)["']/,
       )
       expect(text, f).not.toMatch(/\bfetch\s*\(|anthropic|\bgenerateText\b|\bstreamText\b/i)
+      expect(text, f).not.toMatch(/\bimport\s*\(|\brequire\s*\(/)
     }
   })
 })

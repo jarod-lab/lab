@@ -18,13 +18,13 @@ export const METRIC_DEFINITIONS: Record<MetricId, string> = {
   leadTime:
     "Median of an item's first merge minus the start of its first fix attempt, over items whose first merge is in the window. Unit: minutes. Denominator: none (a median over items merged in the window).",
   signalToMerged:
-    "Median of an item's first merge minus the time its signal arrived, over items whose first merge is in the window. Unit: minutes. Denominator: none (a median over items merged in the window).",
+    "Median of an item's first merge minus `item.createdAt`, over items whose first merge is in the window. Unit: minutes. Denominator: none (a median over items merged in the window).",
   deployFrequency:
     "Deploys in the window; Not connected while deploys are not observed. Unit: count. Denominator: none (a count).",
   autoResolvedShare:
-    "Items resolved in the window with zero human touches. A merge approval or a merge by a person is a touch. Unit: percent. Denominator: items resolved in the window.",
+    "Items resolved in the window with zero human touches. A merge approval or a merge by a person is a touch; an approval and the merge of the same item are ONE touch, and an unknown merger counts as a person (only an auto_merge_decided row is not a touch). Unit: percent. Denominator: items resolved in the window.",
   touchesPerItem:
-    "Human touches (founder attempt requests, answers, merge approvals, retry grants, revert requests and transitions, and a person's merge) over items resolved in the window. Unit: ratio. Denominator: items resolved in the window.",
+    "Human touches (founder attempt requests, answers, merge approvals, retry grants, revert requests and transitions, and a person's merge; an approval and the merge of the same item are ONE touch, an unknown merger counts as a person, and only an auto_merge_decided row is not a touch) over items resolved in the window. Unit: ratio. Denominator: items resolved in the window.",
   attemptsPerFix:
     "Over items with an approved fix attempt finished in the window, the mean count of that item's fix attempts that ended approved, rejected, failed or abandoned before the end of the window. Unit: ratio. Denominator: items with an approved fix attempt finished in the window.",
   triagePrecision:
@@ -34,7 +34,7 @@ export const METRIC_DEFINITIONS: Record<MetricId, string> = {
   stillResolved24h:
     "Over items that became done in the window at least 24 hours before its end, the share not reopened less than 24 hours after done. Unit: percent. Denominator: items done in the window at least 24 hours before its end.",
   signalToFirstAction:
-    "Median of the start of an item's first attempt minus the time its signal arrived, over items created in the window that have an attempt. Unit: minutes. Denominator: none (a median over items created in the window).",
+    "Median of the start of an item's first attempt minus `item.createdAt`, over items created in the window that have an attempt. Unit: minutes. Denominator: none (a median over items created in the window).",
 }
 
 /**
@@ -50,7 +50,8 @@ export function guardrailState(value: number | null, g: GuardrailConfig): Guardr
 
 /**
  * Better, worse or same against the previous period (the direction is `METRIC_DIRECTION`); same
- * within `TREND_SAME_BAND` relative to the previous value. Null when either value is missing.
+ * within `TREND_SAME_BAND` relative to the previous value. The band is inclusive on purpose (105 vs
+ * 100 is "same"). Null when either value is missing.
  */
 export function trendOf(
   id: MetricId,

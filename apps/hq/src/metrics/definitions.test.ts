@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest"
 import { DEFAULT_GUARDRAILS, type GuardrailConfig } from "../policy/guardrails"
 import {
   GUARDRAIL_MIN_SAMPLE,
+  LOW_SAMPLE,
+  RESOLVED_AFTER_HOURS,
+  REWORK_DAYS,
+  TREND_SAME_BAND,
   METRIC_IDS,
   METRIC_LABELS,
   METRIC_UNITS,
@@ -28,8 +32,24 @@ describe("METRIC_DEFINITIONS", () => {
     }
   })
 
+  it("states the touch rules and names item.createdAt", () => {
+    for (const id of ["autoResolvedShare", "touchesPerItem"] as const) {
+      expect(METRIC_DEFINITIONS[id], id).toContain("ONE touch")
+      expect(METRIC_DEFINITIONS[id], id).toContain("unknown merger counts as a person")
+      expect(METRIC_DEFINITIONS[id], id).toContain("auto_merge_decided")
+    }
+    expect(METRIC_DEFINITIONS.signalToMerged).toContain("item.createdAt")
+    expect(METRIC_DEFINITIONS.signalToFirstAction).toContain("item.createdAt")
+  })
+
   it("pins the pinned numbers", () => {
-    expect(GUARDRAIL_MIN_SAMPLE).toBe(3)
+    expect([
+      GUARDRAIL_MIN_SAMPLE,
+      LOW_SAMPLE,
+      REWORK_DAYS,
+      RESOLVED_AFTER_HOURS,
+      TREND_SAME_BAND,
+    ]).toEqual([3, 5, 7, 24, 0.05])
     expect(METRIC_LABELS.leadTime).toBe("Lead time to merge")
     expect(METRIC_LABELS.failedRecovery).toBe("Failed change recovery")
   })

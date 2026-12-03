@@ -48,6 +48,11 @@ export interface SdlcFacts {
     fromState: WorkState | null
     toState: WorkState | null
     actor: WorkActor
+    /**
+     * A transition's reason. For `window_closed` it is the window status (passed | failed |
+     * stopped), which the loader (Task 5) maps from Phase 4's `detail.status`: the stored event
+     * writes reason null (data/decisions.ts).
+     */
     reason: string | null
   }[]
   attempts: {

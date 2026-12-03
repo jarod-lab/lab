@@ -91,6 +91,10 @@ describe("sdlcFixture", () => {
   })
 
   it("returns a fresh copy each call", () => {
-    expect(sdlcFixture().now).not.toBe(sdlcFixture().now)
+    const a = sdlcFixture()
+    const b = sdlcFixture()
+    expect(a.now).not.toBe(b.now)
+    expect(a.facts.goals[0]).not.toBe(b.facts.goals[0])
+    expect(a.facts.goals[0]).toEqual(b.facts.goals[0])
   })
 })

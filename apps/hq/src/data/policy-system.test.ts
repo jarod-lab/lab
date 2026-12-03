@@ -178,7 +178,7 @@ describe("the system form: narrow", () => {
   // before is a narrowing, the non-candidate narrows by classifyChange: only the named check refuses.
   const refusals: [string, Change[], RegExp][] = [
     [
-      "a widening (attempts.perDay 40 to 60) is not narrower: only classifyChange refuses it",
+      "a widening (attempts.perDay 20 to 60) is not narrower: only classifyChange refuses it",
       [{ path: "attempts.perDay", before: 20, after: 60 }],
       /would not be narrower/,
     ],
@@ -783,9 +783,12 @@ describe("every system version changes exactly what it names (50 seeded random s
 describe("through the operations", () => {
   let hq: Awaited<ReturnType<typeof createHqHarness>>
   let cred: { cookie: string }
+  let founderId: string
   beforeAll(async () => {
     hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
-    cred = { cookie: (await hq.signUp("founder@example.com")).cookie }
+    const person = await hq.signUp("founder@example.com")
+    cred = { cookie: person.cookie }
+    founderId = person.userId
   })
   afterAll(() => hq.close())
   const current = async () => {
@@ -819,7 +822,7 @@ describe("through the operations", () => {
       .orderBy(desc(autonomyPolicies.version))
       .limit(1)
     expect(row?.version).toBe(version + 1)
-    expect(row?.createdBy).not.toBe("system:tuning")
+    expect(row?.createdBy).toBe(founderId)
     const [audit] = await hq.db
       .select()
       .from(policyAudit)

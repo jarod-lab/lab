@@ -5,6 +5,7 @@ import { SIGNAL_CLASSES } from "./constants"
 import { DEFAULT_POLICY } from "./defaults"
 import { FOUNDER_DECISIONS } from "./founder-decisions"
 import { matchesGlob } from "./glob"
+import { DEFAULT_GUARDRAILS, guardrailsOf } from "./guardrails"
 import { tierOf } from "./tiers"
 import type { FounderDecisions, PolicyConfig, UnlockRow } from "./types"
 import { parsePolicyShape, POLICY_SHAPE, validatePolicy } from "./validate"
@@ -722,6 +723,16 @@ describe("guardrails in the policy", () => {
     expect(violationsOf(flip("reworkRate", "kind", "target"), shipped)).toEqual([
       { path: "guardrails.reworkRate.kind", rule: "invalid_shape" },
     ])
+  })
+
+  it("guardrailsOf returns the policy's own guardrails, or a clone of the defaults (never the shared default) when the key is absent", () => {
+    const tightened = mutated((c) => void (c.guardrails.changeFailRate.limit = 5))
+    expect(guardrailsOf(tightened).changeFailRate.limit).toBe(5)
+    const absent = guardrailsOf({})
+    expect(absent).toEqual(DEFAULT_GUARDRAILS)
+    expect(absent).not.toBe(DEFAULT_GUARDRAILS)
+    absent.changeFailRate.limit = 1
+    expect(DEFAULT_GUARDRAILS.changeFailRate.limit).toBe(10)
   })
 
   it("an unknown guardrail id (or key inside one) is unknown_key", () => {

@@ -630,7 +630,8 @@ export function autonomyRoutes(env: Env) {
     }
     // Over an unreadable version the baseline is the stored garbage, which has none of the keys
     // (hq diffs against it as it is): every leaf is a change with no `before`. The one key hq fills
-    // when a stored version lacks it (the guardrails, as the defaults) is not a change.
+    // when a stored version lacks it (the guardrails, as the defaults) is not a change. hq fills it
+    // only for an object-shaped stored config (`fillAddedKeys` returns anything else as it is).
     const changes = diffPolicy(
       broken
         ? ({ guardrails: structuredClone(DEFAULT_GUARDRAILS) } as PolicyConfig)

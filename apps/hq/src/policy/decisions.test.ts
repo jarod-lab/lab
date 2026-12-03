@@ -384,7 +384,7 @@ describe("the engine is pure", () => {
   const sources = readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
   const ALLOWED_PACKAGES = new Set(["zod", "@lab/errors"])
 
-  it("has the twelve modules of the task and Phase 7's two", () => {
+  it("has the ten modules of the task and Phase 7's two (guardrails, widening)", () => {
     expect(sources.sort()).toEqual(
       [
         "constants.ts",

@@ -9,13 +9,14 @@
 //     ever, so a period reads history from before its own `from`; an event at or after `to` is
 //     not read, so a past period is computed from what existed then). A `window_closed` event's
 //     status is in `detail.status` (`reason` is null in the row): it becomes the fact's `reason`.
-//     An event written by the policy's dispatch (a `founder` actor named `policy:<version>`) is a
-//     `system` event, not a person's touch.
+//     An `attempt_requested` event written by the policy's dispatch (a `founder` actor named
+//     `policy:<version>`) is a `system` event, not a person's touch; no other kind is remapped.
 //   - attempts: cost is the sum of the attempt's run's spend rows (`runCostsByRun`), never derived
 //     from a run's end fields (a box run reports none); an attempt with no run, or a run with no
-//     ledger row, has no cost (null, not 0). Investigate attempts carry no run.
+//     ledger row, has no cost (null, not 0). Investigate attempts carry no run. Only ledger rows
+//     created before `to` count, so a past period's cost is the cost known then.
 //   - `mergedByPolicy`: only a Phase 5 `auto_merge_decided` audit row whose `subject` is the item
-//     id makes it true. No such row exists while auto-merge is undecided.
+//     id and written before `to` makes it true. No such row exists while auto-merge is undecided.
 //   - `createdAt` is the item's own, the anchor of signal-to-merged.
 import type { Database } from "@lab/db"
 import { AppError } from "@lab/errors"
@@ -28,13 +29,18 @@ import { rangeBounds } from "../metrics/range"
 import type { GoalView, SdlcFacts, SdlcView } from "../metrics/types"
 import { guardrailsOf } from "../policy/guardrails"
 import { CONNECTED_SIGNAL_SOURCES } from "../work/machine"
+import { WINDOW_STATUSES } from "../work/types"
 import { POLICY_REQUESTER_PREFIX } from "./attempts"
 import { type GoalRow, listGoals } from "./goals"
 import { readPolicy } from "./policy"
 import { runCostsByRun } from "./work-board"
 import type { Tx } from "./work-items"
 
-/** More items than this in a period is refused: the facts are read into memory. */
+/**
+ * More items than this in ONE period is refused (the current and the previous period each have the
+ * cap): the facts are read into memory. It bounds the items, not each item's event history or its
+ * attempts, which are read in full up to `to`.
+ */
 export const FACTS_ITEM_CAP = 2000
 
 const READ_ONLY = { isolationLevel: "repeatable read", accessMode: "read only" } as const
@@ -45,7 +51,8 @@ interface Window {
   to: Date
 }
 
-const WINDOW_STATUSES_READ = ["passed", "failed", "stopped"] as const
+/** The statuses a window closes with: Phase 4's, minus `running`. */
+const CLOSED_WINDOW_STATUSES: readonly string[] = WINDOW_STATUSES.filter((x) => x !== "running")
 
 /** A goal row as the shape `list_goals` serves (dates as ISO text). */
 function goalViewOf(g: GoalRow): GoalView {
@@ -72,9 +79,7 @@ function goalViewOf(g: GoalRow): GoalView {
 
 const windowStatus = (detail: Record<string, unknown> | null): string | null => {
   const status = detail?.status
-  return typeof status === "string" && (WINDOW_STATUSES_READ as readonly string[]).includes(status)
-    ? status
-    : null
+  return typeof status === "string" && CLOSED_WINDOW_STATUSES.includes(status) ? status : null
 }
 
 /**
@@ -130,12 +135,18 @@ async function loadFacts(reader: Reader, w: Window): Promise<Omit<SdlcFacts, "go
     reader
       .selectDistinct({ subject: policyAudit.subject })
       .from(policyAudit)
-      .where(and(eq(policyAudit.kind, "auto_merge_decided"), inArray(policyAudit.subject, ids))),
+      .where(
+        and(
+          eq(policyAudit.kind, "auto_merge_decided"),
+          inArray(policyAudit.subject, ids),
+          lt(policyAudit.at, w.to),
+        ),
+      ),
   ])
   const mergedByPolicy = new Set(policyMerged.map((r) => r.subject))
 
   const runIds = [...new Set(attemptRows.flatMap((a) => (a.runId ? [a.runId] : [])))]
-  const costOf = await runCostsByRun(reader, runIds)
+  const costOf = await runCostsByRun(reader, runIds, w.to)
 
   return {
     items: itemRows.map((i) => ({
@@ -151,9 +162,12 @@ async function loadFacts(reader: Reader, w: Window): Promise<Omit<SdlcFacts, "go
       kind: e.kind,
       fromState: e.fromState,
       toState: e.toState,
-      // The policy's own dispatch is stored as a founder named `policy:<version>`: not a person.
+      // The policy's own dispatch writes `attempt_requested` as a founder named `policy:<version>`
+      // (data/attempts.ts): not a person. Another kind of event keeps its stored actor.
       actor:
-        e.actorType === "founder" && e.actorId.startsWith(POLICY_REQUESTER_PREFIX)
+        e.kind === "attempt_requested" &&
+        e.actorType === "founder" &&
+        e.actorId.startsWith(POLICY_REQUESTER_PREFIX)
           ? ("system" as const)
           : e.actorType,
       reason: e.kind === "window_closed" ? windowStatus(e.detail) : e.reason,
@@ -189,6 +203,7 @@ async function loadGoals(db: Database): Promise<GoalView[]> {
  */
 export async function loadSdlcFacts(db: Database, w: Window): Promise<SdlcFacts> {
   const facts = await db.transaction((tx) => loadFacts(tx, w), READ_ONLY)
+  // Goals are read outside the snapshot, as in `getSdlc`.
   return { ...facts, goals: await loadGoals(db) }
 }
 
@@ -208,6 +223,8 @@ export async function getSdlc(
     const previous = await loadFacts(tx, { from: bounds.prevFrom, to: bounds.prevTo })
     return { current, previous, policy }
   }, READ_ONLY)
+  // Goals are read outside the snapshot (`listGoals` takes a Database, not a transaction): a goal
+  // edited meanwhile may show its newer value, which no metric depends on.
   const goals = await loadGoals(db)
   return computeSdlc(
     { ...current, goals },

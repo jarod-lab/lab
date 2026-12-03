@@ -239,6 +239,27 @@ describe("the SDLC facts loader and getSdlc (in-process Postgres)", () => {
     expect(tile(after, "touchesPerItem").value).toBe(1.33)
   })
 
+  it("a founder event with a policy: id on another kind stays a founder's", async () => {
+    const { ids } = await seedSdlcFixture(db())
+    await db()
+      .insert(workItemEvents)
+      .values({
+        id: "ev-odd",
+        itemId: ids.get("FAC-1")!,
+        at: new Date("2032-01-03T09:06:00.000Z"),
+        kind: "question_answered",
+        actorType: "founder",
+        actorId: "policy:3",
+        cycle: 1,
+      })
+    const facts = await loadSdlcFacts(db(), {
+      from: new Date("2032-01-02T00:00:00.000Z"),
+      to: now,
+    })
+    const odd = facts.events.filter((e) => e.kind === "question_answered")
+    expect(odd.map((e) => e.actor)).toEqual(["founder"])
+  })
+
   it("investigate attempts carry no cost and no run", async () => {
     await seedSdlcFixture(db())
     const rows = await db().select().from(attempts)
@@ -530,7 +551,7 @@ describe("the SDLC facts loader and getSdlc (in-process Postgres)", () => {
       expect(facts.attempts.filter((a) => a.itemId === ids.get("FAC-2")!)).toHaveLength(3)
     })
 
-    it("an event exactly at from is in the window, one exactly at to is not", async () => {
+    it("an event exactly at from is in the window", async () => {
       const { ids } = await seedSdlcFixture(db())
       const itemId = ids.get("FAC-1")!
       const edge = new Date("2032-01-06T00:00:00.000Z")
@@ -546,10 +567,72 @@ describe("the SDLC facts loader and getSdlc (in-process Postgres)", () => {
       const win = { from: edge, to: new Date(edge.getTime() + 3_600_000) }
       expect((await loadSdlcFacts(db(), win)).items.map((i) => i.id)).toContain(itemId)
       const before = { from: new Date(edge.getTime() - 3_600_000), to: edge }
-      const sofar = await loadSdlcFacts(db(), before)
-      expect(sofar.items.map((i) => i.id)).not.toContain(itemId)
-      // Nothing at or after `to` is read, whatever the item.
-      expect(sofar.events.every((e) => e.at < before.to)).toBe(true)
+      expect((await loadSdlcFacts(db(), before)).items.map((i) => i.id)).not.toContain(itemId)
+    })
+
+    it("nothing at or after to is read: not FAC-1's 09:47 merge, not an attempt created at or after to", async () => {
+      const { ids } = await seedSdlcFixture(db())
+      const itemId = ids.get("FAC-1")!
+      const to = new Date("2032-01-03T09:47:00.000Z") // exactly FAC-1's merge
+      const attempt = (id: string, number: number, createdAt: Date) =>
+        db().insert(attempts).values({
+          id,
+          itemId,
+          number,
+          cycle: 1,
+          kind: "fix",
+          status: "finished",
+          result: "failed",
+          createdAt,
+        })
+      await attempt("late-at-to", 90, to)
+      await attempt("late-after", 91, new Date(to.getTime() + 60_000))
+      await attempt("early", 92, new Date(to.getTime() - 60_000))
+      const facts = await loadSdlcFacts(db(), { from: new Date("2032-01-03T00:00:00.000Z"), to })
+      expect(facts.items.map((i) => i.id)).toEqual([itemId])
+      const mine = facts.events.filter((e) => e.itemId === itemId)
+      expect(mine.length).toBeGreaterThan(0)
+      expect(mine.every((e) => e.at.getTime() < to.getTime())).toBe(true)
+      expect(mine.some((e) => e.reason === "pull_request_merged")).toBe(false)
+      expect(facts.attempts.map((a) => a.id).includes("early")).toBe(true)
+      expect(facts.attempts.map((a) => a.id)).not.toContain("late-at-to")
+      expect(facts.attempts.map((a) => a.id)).not.toContain("late-after")
+      // With a later `to` the merge is there.
+      const later = await loadSdlcFacts(db(), {
+        from: new Date("2032-01-03T00:00:00.000Z"),
+        to: new Date(to.getTime() + 1),
+      })
+      expect(
+        later.events.some((e) => e.itemId === itemId && e.reason === "pull_request_merged"),
+      ).toBe(true)
+    })
+
+    it("an audit row or a spend row written after to does not count for that period", async () => {
+      const { ids } = await seedSdlcFixture(db())
+      const itemId = ids.get("FAC-1")!
+      const from = new Date("2032-01-03T00:00:00.000Z")
+      // FAC-1's fix attempt a-1-fix has a run whose two spend rows are created 12:00 on 01-03.
+      const early = new Date("2032-01-03T10:00:00.000Z")
+      const cost = async (to: Date) =>
+        (await loadSdlcFacts(db(), { from, to })).attempts.find((a) => a.id === "a-1-fix")
+          ?.costUnits
+      expect(await cost(early)).toBeNull()
+      expect(await cost(new Date("2032-01-03T12:00:00.001Z"))).toBe(2_0000)
+      // An auto-merge row at 11:00 is not known at 10:00.
+      await db()
+        .insert(policyAudit)
+        .values({
+          at: new Date("2032-01-03T11:00:00.000Z"),
+          kind: "auto_merge_decided",
+          actorType: "policy",
+          actorId: "policy:1",
+          subject: itemId,
+        })
+      const merged = async (to: Date) =>
+        (await loadSdlcFacts(db(), { from, to })).items.find((i) => i.id === itemId)?.mergedByPolicy
+      expect(await merged(early)).toBe(false)
+      expect(await merged(new Date("2032-01-03T11:00:00.001Z"))).toBe(true)
+      expect(await merged(new Date("2032-01-03T11:00:00.000Z"))).toBe(false)
     })
 
     it("the previous period's value comes from the previous window's own facts, with earlier history", async () => {

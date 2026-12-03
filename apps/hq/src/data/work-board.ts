@@ -1113,6 +1113,8 @@ function stagesFor(state: WorkState, stoppedAt: WorkState | null): WorkItemDetai
 export async function runCostsByRun(
   reader: Pick<Database, "select">,
   runIds: readonly string[],
+  /** Count only ledger rows created before this instant (a past period's "cost known then"). */
+  before?: Date,
 ): Promise<Map<string, { units: Units; estimated: boolean }>> {
   if (runIds.length === 0) return new Map()
   const costs = await reader
@@ -1122,7 +1124,13 @@ export async function runCostsByRun(
       estimated: sql<boolean>`bool_or(${spend.estimated})`,
     })
     .from(spend)
-    .where(and(isNotNull(spend.runId), inArray(spend.runId, [...runIds])))
+    .where(
+      and(
+        isNotNull(spend.runId),
+        inArray(spend.runId, [...runIds]),
+        before ? lt(spend.createdAt, before) : undefined,
+      ),
+    )
     .groupBy(spend.runId)
   const byRun = new Map<string, { units: Units; estimated: boolean }>()
   for (const c of costs) {

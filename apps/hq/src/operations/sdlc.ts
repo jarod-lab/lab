@@ -1,4 +1,3 @@
-import { AppError } from "@lab/errors"
 import { z } from "zod"
 
 import { PolicyUnreadable } from "../data/policy"
@@ -6,6 +5,7 @@ import { getSdlc } from "../data/sdlc"
 import { METRIC_IDS, SDLC_RANGES } from "../metrics/constants"
 import type { SdlcView } from "../metrics/types"
 import { SIGNAL_SOURCES } from "../work/machine"
+import { unreadable } from "./autonomy"
 import { defineOperation, type HqDeps, isoDate } from "./shared"
 
 const range = z.enum(SDLC_RANGES)
@@ -115,10 +115,7 @@ export function sdlcOperations(deps: HqDeps) {
         return await getSdlc(db, { range: input.range, now: now() })
       } catch (error) {
         if (error instanceof PolicyUnreadable) {
-          throw new AppError("INTERNAL", error.message, {
-            expose: true,
-            hint: "A founder has to repair the stored policy on the Runner screen.",
-          })
+          throw unreadable(error, "A founder has to repair the stored policy on the Runner screen.")
         }
         throw error
       }

@@ -34,6 +34,7 @@ import {
 } from "../policy/constants"
 import { autopilotOf, effectiveLevel } from "../policy/evaluate"
 import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
+import { GUARDRAIL_IDS, type GuardrailId } from "../policy/guardrails"
 import type { FounderDecisions, SignalClass } from "../policy/types"
 import { validatePolicy } from "../policy/validate"
 import { defineOperation, type HqDeps, requireFounder } from "./shared"
@@ -99,6 +100,27 @@ const policyConfig = z
       >,
     ),
     sandboxTools: z.array(z.string()),
+    guardrails: z
+      .object(
+        Object.fromEntries(
+          GUARDRAIL_IDS.map((id) => [
+            id,
+            z.object({
+              kind: z.enum(["guardrail", "target"]),
+              direction: z.enum(["max", "min"]),
+              limit: z.number(),
+            }),
+          ]),
+        ) as Record<
+          GuardrailId,
+          z.ZodObject<{
+            kind: z.ZodEnum<{ guardrail: "guardrail"; target: "target" }>
+            direction: z.ZodEnum<{ max: "max"; min: "min" }>
+            limit: z.ZodNumber
+          }>
+        >,
+      )
+      .describe("The limits the SDLC metrics judge against; only each limit is tunable"),
   })
   .describe("The policy a founder edits: counts, minutes, paths, levels, channels and tool names")
 

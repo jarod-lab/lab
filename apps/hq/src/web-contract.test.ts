@@ -101,11 +101,14 @@ import { createHqHarness } from "./app.test.helpers"
 import { requestDesign, recordVersion } from "./data/designs"
 import { createGoal } from "./data/goals"
 import { insertPolicyVersion } from "./data/policy"
+import { seedSdlcFixture } from "./data/sdlc.test.helpers"
 import { resetWork, seedItem } from "./data/work.test.helpers"
 import { createProposal } from "./data/proposals"
 import { maximalSpecFields, specBody } from "./data/spec-guard.test.helpers"
 import { createSpec } from "./data/specs"
 import { entries, entryVersions, proposals, runs, spend } from "./db/schema"
+import { sdlcFixture as metricsFixture } from "./metrics/fixture"
+import { sdlcViewSchema } from "./operations/sdlc"
 import { DEFAULT_POLICY } from "./policy/defaults"
 import { createLazyHq } from "./lazy-hq"
 
@@ -984,6 +987,80 @@ describe("the fake answers get_digest as hq does", () => {
     expect(body.events.length).toBeGreaterThan(0)
     expect(body.decisions.length).toBeGreaterThan(0)
     expect(digestStrict.safeParse(body).success).toBe(true)
+  })
+})
+
+// get_sdlc: the real half of the contract row. The web client's schema, web `sdlcFixture` and the
+// fake's answer are Task 6's (`FakeHqState.sdlc`): it adds the fake to this row and compares
+// status, error code, body keys and the client's error kind, as the digest row above does. Until
+// then the row pins what the fake must match: the callers' statuses and codes, the 400 for a range
+// that is not one, and the exact top-level keys of the reply on rows written through the tables.
+describe("get_sdlc: the real answers the fake must match (Task 6 adds the fake)", () => {
+  let hq: Awaited<ReturnType<typeof createHqHarness>>
+  const cookies = {} as Record<Caller, string>
+  const fetchAs = (as: Caller, path: string) => harnessFetch(hq.app, cookies[as])(`${BASE}${path}`)
+
+  beforeAll(async () => {
+    hq = await createHqHarness({
+      founderEmails: ["founder@example.com"],
+      now: () => metricsFixture().now,
+    })
+    cookies.founder = (await hq.signUp("founder@example.com")).cookie
+    cookies["non-founder"] = (await hq.signUp("someone@example.com")).cookie
+    cookies["signed-out"] = ""
+    await seedSdlcFixture(hq.db)
+  })
+  afterAll(async () => {
+    await hq.close()
+  })
+
+  it.each([
+    ["signed-out", 401, "UNAUTHORIZED"],
+    ["non-founder", 403, "FORBIDDEN"],
+    ["founder", 200, null],
+  ] as const)("%s get_sdlc is %i", async (as, status, code) => {
+    const res = await fetchAs(as, "/v1/sdlc?range=7d")
+    expect(res.status).toBe(status)
+    const body = (await res.json()) as { error?: { code: string } }
+    expect(body.error?.code ?? null).toBe(code)
+  })
+
+  it("a range that is not one is 400 BAD_REQUEST for a founder", async () => {
+    for (const q of ["?range=1y", "", "?range=24H"]) {
+      const res = await fetchAs("founder", `/v1/sdlc${q}`)
+      expect(res.status, q).toBe(400)
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("BAD_REQUEST")
+    }
+  })
+
+  it("the founder's reply has the SdlcView keys, 14 tiles in four groups and the strict schema", async () => {
+    const res = await fetchAs("founder", "/v1/sdlc?range=30d")
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as Record<string, unknown>
+    expect(Object.keys(body).sort()).toEqual(
+      [
+        "deploy",
+        "from",
+        "generatedAt",
+        "goals",
+        "groups",
+        "range",
+        "roles",
+        "series",
+        "sources",
+        "stages",
+        "to",
+      ].sort(),
+    )
+    const view = sdlcViewSchema.parse(body)
+    expect(view.groups.map((g) => g.id)).toEqual([
+      "instability",
+      "throughput",
+      "efficiency",
+      "outcome",
+    ])
+    expect(view.groups.flatMap((g) => g.tiles)).toHaveLength(14)
+    expect(view.sources.map((x) => x.source)).toHaveLength(5)
   })
 })
 

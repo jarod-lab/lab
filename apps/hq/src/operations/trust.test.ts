@@ -1523,6 +1523,60 @@ describe("the trust rule (real Postgres via PGlite)", () => {
     })
   })
 
+  describe("get_sdlc", () => {
+    // The agent's key scope as mint-agent-key.ts mints it (the literal work-founder.test.ts pins).
+    const AGENT_SCOPE = {
+      hq_entry: ["read"],
+      hq_proposal: ["read", "create"],
+      hq_run: ["read", "create", "update"],
+      hq_spend: ["read", "record", "request"],
+    }
+    const get = (as: Parameters<typeof hq.call>[0]) => hq.call(as, "GET", "/v1/sdlc?range=7d")
+
+    it("is a read: hq_run:read and hq_spend:read, nothing person-only, and the agent's key holds both", () => {
+      const op = createHqOperations({ db: hq.db, now: hq.now }).find((o) => o.name === "get_sdlc")
+      expect(op?.permissions).toEqual({ hq_run: ["read"], hq_spend: ["read"] })
+      expect(op?.hints).toMatchObject({ readOnly: true })
+      expect(op?.method).toBe("GET")
+      const personOnly: Record<string, readonly string[]> = PERSON_ONLY_ACTIONS
+      for (const [resource, actions] of Object.entries(op?.permissions ?? {})) {
+        for (const action of actions as string[]) {
+          expect(personOnly[resource] ?? [], `${resource}:${action}`).not.toContain(action)
+          expect((AGENT_SCOPE as Record<string, string[]>)[resource] ?? []).toContain(action)
+        }
+      }
+    })
+
+    it("the agent's key reads it; a key without hq_run:read or without hq_spend:read gets 403", async () => {
+      expect((await get(await key(founder, AGENT_SCOPE))).status).toBe(200)
+      expect((await get(await key(founder, { hq_spend: ["read"] }))).status).toBe(403)
+      expect((await get(await key(founder, { hq_run: ["read"] }))).status).toBe(403)
+      expect(
+        (await get(await key(founder, { hq_entry: ["read"], hq_proposal: ["read"] }))).status,
+      ).toBe(403)
+    })
+
+    it("a signed-in non-founder, an unverified account and a signed-out caller are refused", async () => {
+      expect((await get({ cookie: stranger.cookie })).status).toBe(403)
+      expect((await get({ cookie: imposter.cookie })).status).toBe(403)
+      expect((await get({ cookie: "" })).status).toBe(401)
+    })
+
+    it("it is read-only over REST: a write to its path is no route, and the read adds no row", async () => {
+      const post = await hq.call({ cookie: founder.cookie }, "POST", "/v1/sdlc", { range: "7d" })
+      expect([404, 405]).toContain(post.status)
+      const count = async () => ({
+        items: (await hq.db.select().from(workItems)).length,
+        attempts: (await hq.db.select().from(attempts)).length,
+        audit: (await hq.db.select().from(policyAudit)).length,
+        versions: (await hq.db.select().from(autonomyPolicies)).length,
+      })
+      const before = await count()
+      expect((await get({ cookie: founder.cookie })).status).toBe(200)
+      expect(await count()).toEqual(before)
+    })
+  })
+
   /** An entry at version 1, put there by the founder's approval. */
   async function approvedEntry(slug: string, text: string): Promise<string> {
     const { body } = await propose(await key(founder, { hq_proposal: ["create"] }), text, slug)

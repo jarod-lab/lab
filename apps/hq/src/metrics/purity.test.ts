@@ -9,9 +9,16 @@ describe("the metrics are pure", () => {
   const sources = readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
   const ALLOWED_PACKAGES = new Set(["zod", "@lab/errors"])
 
-  it("has the six modules of the task", () => {
-    expect([...sources].sort()).toEqual(
-      ["constants.ts", "definitions.ts", "fixture.ts", "range.ts", "stats.ts", "types.ts"].sort(),
+  it("has at least the six modules of Task 2 (later tasks add more, all scanned below)", () => {
+    expect(sources).toEqual(
+      expect.arrayContaining([
+        "constants.ts",
+        "definitions.ts",
+        "fixture.ts",
+        "range.ts",
+        "stats.ts",
+        "types.ts",
+      ]),
     )
   })
 

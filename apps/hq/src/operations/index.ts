@@ -11,6 +11,7 @@ import { policyOperations } from "./policy"
 import { proposalOperations } from "./proposals"
 import { readinessOperations } from "./readiness"
 import { runOperations } from "./runs"
+import { sdlcOperations } from "./sdlc"
 import { defineOperation, type HqDeps } from "./shared"
 import { spendOperations } from "./spend"
 import { statusOperations } from "./status"
@@ -57,6 +58,7 @@ export function createHqOperations(deps: HqDeps) {
     ...proposalOperations(deps),
     ...readinessOperations(deps),
     ...runOperations(deps),
+    ...sdlcOperations(deps),
     ...spendOperations(deps),
     ...statusOperations(deps),
     ...workAttemptOperations(deps),

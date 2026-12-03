@@ -147,14 +147,16 @@ const repoName = z
   .regex(/^[\w.-]+\/[\w.-]+$/, "Expected owner/name")
   .max(200)
 
-const unreadable = (error: PolicyUnreadable) =>
+/** An unreadable stored policy as an INTERNAL error that says so; `hint` replaces the default. */
+export const unreadable = (error: PolicyUnreadable, hint?: string) =>
   new AppError("INTERNAL", error.message, {
     expose: true,
     hint:
+      hint ??
       "A founder has to repair the stored policy; agents are refused until it reads again. " +
-      (error.version === null
-        ? ""
-        : `Save a repaired policy with baseVersion and replaceUnreadable both ${error.version}.`),
+        (error.version === null
+          ? ""
+          : `Save a repaired policy with baseVersion and replaceUnreadable both ${error.version}.`),
   })
 
 const iso = (d: Date | null) => (d === null ? null : d.toISOString())

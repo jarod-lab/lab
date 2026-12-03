@@ -1,7 +1,7 @@
 // Assembles the SDLC view (I26) from the count metrics (rates.ts) and Task 3's time metrics. The
 // time metrics arrive through `TimeDeps`: Task 3's `computeTimeMetrics` and `computeStages`.
-// The join (one line, in the merge): `export const { computeMetricValues, computeSdlc } =
-// createCompute({ computeTimeMetrics, computeStages })` from "./time" and "./stages".
+// `createCompute` takes them as an argument so a test can see what is asked of them; the exports
+// at the bottom are the real join.
 import type { GuardrailConfig, GuardrailId } from "../policy/guardrails"
 import {
   LOW_SAMPLE,
@@ -13,10 +13,12 @@ import {
   type SdlcRange,
 } from "./constants"
 import { guardrailState, trendOf } from "./definitions"
-import { rangeBounds } from "./range"
+import { inWindow, rangeBounds } from "./range"
 import { computeRateMetrics, resolvedSeries, type RateMetricId, type Scope } from "./rates"
 import { computeRoles } from "./roles"
 import { computeSources } from "./sources"
+import { computeStages } from "./stages"
+import { changeFailures, computeTimeMetrics, eventsByItem, scopedItems } from "./time"
 import type { MetricValue, SdlcFacts, SdlcView } from "./types"
 
 type Window = { from: Date; to: Date }
@@ -49,6 +51,25 @@ const DEPLOY_NOTE = "No deploy source is connected"
 
 type Full = Record<MetricId, MetricCore & { note: string }>
 
+/**
+ * Failed change recovery's note: the failures in the window whose next merge is missing or at or
+ * after `to` ("1 not yet recovered"). Blank when the window has no failure.
+ */
+function unrecoveredNote(facts: SdlcFacts, window: Window, scope?: Scope): string {
+  const ids = new Set(scopedItems(facts, scope).map((i) => i.id))
+  let failures = 0
+  let unrecovered = 0
+  for (const [id, evs] of eventsByItem(facts)) {
+    if (!ids.has(id)) continue
+    for (const f of changeFailures(evs)) {
+      if (!inWindow(f.failure.at, window)) continue
+      failures++
+      if (!f.next || f.next.at.getTime() >= window.to.getTime()) unrecovered++
+    }
+  }
+  return failures === 0 ? "" : `${unrecovered} not yet recovered`
+}
+
 export function createCompute(deps: TimeDeps) {
   function allMetrics(facts: SdlcFacts, window: Window, scope?: Scope): Full {
     const rates = computeRateMetrics(facts, window, scope)
@@ -62,7 +83,9 @@ export function createCompute(deps: TimeDeps) {
           : { state: "not_connected", value: null, n: null, note: DEPLOY_NOTE }
       } else if (id in time) {
         const t = time[id as TimeMetricId]
-        out[id] = { state: t.state, value: t.value, n: t.n, note: t.note ?? "" }
+        const note =
+          id === "failedRecovery" ? unrecoveredNote(facts, window, scope) : (t.note ?? "")
+        out[id] = { state: t.state, value: t.value, n: t.n, note }
       } else {
         const r = rates[id as RateMetricId]
         out[id] = { state: r.state, value: r.value, n: r.n, note: r.note }
@@ -161,3 +184,8 @@ export function createCompute(deps: TimeDeps) {
 
   return { computeMetricValues, computeSdlc }
 }
+
+export const { computeMetricValues, computeSdlc } = createCompute({
+  computeTimeMetrics,
+  computeStages,
+})

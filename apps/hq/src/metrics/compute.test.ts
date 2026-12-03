@@ -2,31 +2,9 @@ import { describe, expect, it, vi } from "vitest"
 
 import { DEFAULT_GUARDRAILS } from "../policy/guardrails"
 import { METRIC_IDS } from "./constants"
-import { createCompute, type TimeDeps } from "./compute"
+import { computeMetricValues, computeSdlc } from "./compute"
 import { sdlcFixture } from "./fixture"
 import type { SdlcFacts } from "./types"
-
-// Task 3 owns the time metrics and the stage bars. Here the seam is a recording double that
-// returns the fixture's pinned values; the real join is exercised after the merge.
-const calls: { scope?: unknown }[] = []
-const deps: TimeDeps = {
-  computeTimeMetrics: (_facts, _window, scope) => {
-    calls.push({ scope })
-    return {
-      leadTime: { state: "value", value: 53.5, n: 4 },
-      signalToMerged: { state: "value", value: 68.5, n: 4 },
-      signalToFirstAction: { state: "value", value: 6, n: 5 },
-      failedRecovery: { state: "value", value: 90, n: 1 },
-    }
-  },
-  computeStages: () => [
-    { stage: "triage", medianMinutes: 3.5, n: 4 },
-    { stage: "plan", medianMinutes: 4.5, n: 4 },
-    { stage: "attempt", medianMinutes: 32.5, n: 4 },
-    { stage: "review", medianMinutes: 23.5, n: 4 },
-  ],
-}
-const { computeMetricValues, computeSdlc } = createCompute(deps)
 
 const view = () => {
   const { facts, now } = sdlcFixture()
@@ -146,6 +124,100 @@ describe("computeSdlc on the fixture (7d)", () => {
   })
 })
 
+describe("the join with Task 3 on the fixture", () => {
+  it("the time tiles are 68.5, 53.5, 6 and 90", () => {
+    expect(tile("signalToMerged")).toMatchObject({ value: 68.5, n: 4 })
+    expect(tile("leadTime")).toMatchObject({ value: 53.5, n: 4 })
+    expect(tile("signalToFirstAction")).toMatchObject({ value: 6, n: 5 })
+    expect(tile("failedRecovery")).toMatchObject({ value: 90, n: 1 })
+  })
+  it("the source medians are 68.5 (github_issue) and 70 (ci_failure), manual has none", () => {
+    const s = view().sources
+    expect(s.find((x) => x.source === "github_issue")).toMatchObject({
+      items: 3,
+      autoResolvedPct: 0,
+      medianMinutes: 68.5,
+      reopened: 1,
+    })
+    expect(s.find((x) => x.source === "ci_failure")).toMatchObject({
+      items: 2,
+      medianMinutes: 70,
+      reopened: 1,
+    })
+    expect(s.find((x) => x.source === "manual")).toMatchObject({
+      items: 1,
+      autoResolvedPct: null,
+      medianMinutes: null,
+      reopened: 0,
+    })
+    for (const x of s.filter((y) => y.source === "sentry" || y.source === "posthog"))
+      expect(x).toMatchObject({ connected: false, items: null, medianMinutes: null })
+  })
+  it("the four stage medians", () => {
+    expect(view().stages).toEqual([
+      { stage: "triage", medianMinutes: 3.5, n: 4 },
+      { stage: "plan", medianMinutes: 4.5, n: 4 },
+      { stage: "attempt", medianMinutes: 32.5, n: 4 },
+      { stage: "review", medianMinutes: 23.5, n: 4 },
+    ])
+  })
+  it("failedRecovery counts the unrecovered failures in its note", () => {
+    expect(tile("failedRecovery").note).toBe("0 not yet recovered")
+    const { facts, now } = sdlcFixture()
+    // FAC-1's contract failed 40 minutes after its merge and it was never merged again.
+    facts.events.push({
+      itemId: "FAC-1",
+      at: new Date("2032-01-03T10:30:00.000Z"),
+      kind: "transition",
+      fromState: "verify",
+      toState: "reopened",
+      actor: "system",
+      reason: "contract_failed",
+    })
+    const v = computeSdlc(facts, { range: "7d", now, guardrails: DEFAULT_GUARDRAILS })
+    expect(tile("failedRecovery", v)).toMatchObject({
+      value: 90,
+      n: 1,
+      note: "1 not yet recovered",
+    })
+    expect(tile("changeFailRate", v).value).toBe(40)
+  })
+  it("a window without a failure has no recovery note", () => {
+    const { facts, now } = sdlcFixture()
+    const v = computeSdlc(
+      { ...facts, events: facts.events.filter((e) => e.reason !== "contract_failed") },
+      { range: "7d", now, guardrails: DEFAULT_GUARDRAILS },
+    )
+    expect(tile("failedRecovery", v)).toMatchObject({ state: "no_data", note: "" })
+  })
+  it("a reopen with reason revert_requested and its event are one failure", () => {
+    const { facts, now } = sdlcFixture()
+    const at = new Date("2032-01-03T10:30:00.000Z")
+    facts.events.push(
+      {
+        itemId: "FAC-1",
+        at,
+        kind: "transition",
+        fromState: "verify",
+        toState: "reopened",
+        actor: "system",
+        reason: "revert_requested",
+      },
+      {
+        itemId: "FAC-1",
+        at: new Date(at.getTime() + 1),
+        kind: "revert_requested",
+        fromState: null,
+        toState: null,
+        actor: "founder",
+        reason: null,
+      },
+    )
+    const v = computeSdlc(facts, { range: "7d", now, guardrails: DEFAULT_GUARDRAILS })
+    expect(tile("changeFailRate", v).value).toBe(40)
+  })
+})
+
 describe("previous period and trend", () => {
   const prevFacts = (): SdlcFacts => ({
     items: [
@@ -252,9 +324,8 @@ describe("guardrail edge and honesty", () => {
     expect(t).toMatchObject({ state: "no_data", value: null, n: null, lowSample: false })
     expect(t.guardrail?.state).toBe("no_data")
   })
-  it("computeMetricValues returns every id and passes the scope on", () => {
+  it("computeMetricValues returns every id and applies the scope", () => {
     const { facts } = sdlcFixture()
-    const before = calls.length
     const all = computeMetricValues(
       facts,
       { from: new Date("2032-01-02T00:00:00Z"), to: new Date("2032-01-08T12:30:00Z") },
@@ -262,8 +333,8 @@ describe("guardrail edge and honesty", () => {
     )
     expect(Object.keys(all).sort()).toEqual([...METRIC_IDS].sort())
     expect(all.changeFailRate.n).toBe(2)
+    expect(all.signalToMerged).toMatchObject({ value: 70, n: 2 })
     expect(all.deployFrequency).toEqual({ state: "not_connected", value: null, n: null })
-    expect(calls[before]?.scope).toEqual({ signalClass: "ci_failure" })
   })
   it("no metric function reads the clock", () => {
     const spy = vi.spyOn(Date, "now").mockImplementation(() => {

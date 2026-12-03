@@ -3,12 +3,13 @@
 import { REWORK_DAYS, RESOLVED_AFTER_HOURS } from "./constants"
 import { inWindow } from "./range"
 import { meanOf, roundTo } from "./stats"
-import type { RangeBounds, SdlcFacts, SignalClass } from "./types"
+import { changeFailures, eventsByItem, type Scope } from "./time"
+import type { RangeBounds, SdlcFacts } from "./types"
 
 type Event = SdlcFacts["events"][number]
 type Attempt = SdlcFacts["attempts"][number]
 type Window = { from: Date; to: Date }
-export type Scope = { signalClass: SignalClass }
+export type { Scope }
 
 /** A computed metric: `no_data` (never 0) when the denominator is zero. */
 export interface RateMetric {
@@ -66,45 +67,40 @@ export function restrictItems(
   }
 }
 
-/** Each item's events, time-ordered; equal times keep their input order (a stable sort). */
-function eventsByItem(facts: SdlcFacts): Map<string, Event[]> {
-  const by = new Map<string, Event[]>()
-  for (const item of facts.items) by.set(item.id, [])
-  for (const e of facts.events) by.get(e.itemId)?.push(e)
-  for (const list of by.values()) list.sort((a, b) => a.at.getTime() - b.at.getTime())
-  return by
-}
-
 const isMerge = (e: Event) => e.kind === "transition" && e.reason === "pull_request_merged"
 const isDone = (e: Event) => e.kind === "transition" && e.toState === "done"
 const isReopen = (e: Event) => e.kind === "transition" && e.toState === "reopened"
 
-/** Merges in the window, and how many were followed by a change failure or by rework. */
+/**
+ * Merges in the window, and how many were followed by a change failure (Task 3's one rule, a
+ * failure before `to`) or by rework (a reopen with reason recurrence or reopened, before the
+ * item's next merge, within REWORK_DAYS and before `to`).
+ */
 function mergeOutcomes(facts: SdlcFacts, w: Window) {
   let merges = 0
-  let failed = 0
   let reworked = 0
-  for (const evs of eventsByItem(facts).values()) {
+  const failedMerges = new Set<Event>()
+  const by = eventsByItem(facts)
+  for (const evs of by.values()) {
+    for (const f of changeFailures(evs)) {
+      if (f.failure.at.getTime() < w.to.getTime()) failedMerges.add(f.merge)
+    }
     evs.forEach((m, i) => {
       if (!isMerge(m) || !inWindow(m.at, w)) return
       merges++
-      let fail = false
-      let rework = false
       for (const x of evs.slice(i + 1)) {
-        // Before the item's next merge, within REWORK_DAYS and before the end of the window.
         if (isMerge(x) || x.at.getTime() - m.at.getTime() > REWORK_DAYS * DAY) break
         if (x.at.getTime() >= w.to.getTime()) break
-        if (
-          x.kind === "revert_requested" ||
-          (isReopen(x) && x.reason === "revert_requested") ||
-          (isReopen(x) && x.reason === "contract_failed")
-        )
-          fail = true
-        if (isReopen(x) && (x.reason === "recurrence" || x.reason === "reopened")) rework = true
+        if (isReopen(x) && (x.reason === "recurrence" || x.reason === "reopened")) {
+          reworked++
+          break
+        }
       }
-      if (fail) failed++
-      if (rework) reworked++
     })
+  }
+  let failed = 0
+  for (const evs of by.values()) {
+    for (const m of evs) if (isMerge(m) && inWindow(m.at, w) && failedMerges.has(m)) failed++
   }
   return { merges, failed, reworked }
 }

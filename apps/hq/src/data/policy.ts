@@ -528,9 +528,12 @@ export async function policyValueAt(db: Db, version: number, path: string): Prom
   return config === undefined ? undefined : readAt(config, path)
 }
 
-/** A change at `changed` touches `path` when it is that leaf or one on the way to it. */
+/** A change at `changed` touches `path` when it is that leaf or one on the way to it (the root "" is every path). */
 const touches = (changed: string, path: string): boolean =>
-  changed === path || changed.startsWith(`${path}.`) || path.startsWith(`${changed}.`)
+  changed === "" ||
+  changed === path ||
+  changed.startsWith(`${path}.`) ||
+  path.startsWith(`${changed}.`)
 
 /**
  * The versions after `afterVersion` whose diff (against the version just before them) contains the
@@ -559,13 +562,16 @@ export async function policyPathHistory(
   }
   for (const row of rows) {
     const config = fillAddedKeys(row.config)
-    if (row.version > from && prior !== undefined) {
-      const changed = diffPolicy(prior as PolicyConfig, config as PolicyConfig)
-      if (changed.some((c) => touches(c.path, path)))
+    if (row.version > from) {
+      // A version or a predecessor that is missing or is not an object (a stored string or number,
+      // which a founder repairs with `replaceUnreadable`) cannot be compared leaf by leaf: it counts
+      // as touching EVERY path, as does the repair after it. `diffPolicy` records such a change at
+      // the root path "", which `touches` also treats as every path.
+      const opaque = !isObject(prior) || !isObject(config)
+      const [before, after] = [prior as PolicyConfig, config as PolicyConfig]
+      if (opaque || diffPolicy(before, after).some((c) => touches(c.path, path))) {
         out.push({ version: row.version, by: row.createdBy })
-    } else if (row.version > from && prior === undefined) {
-      // A version whose predecessor is missing cannot be compared: it counts as touching the path.
-      out.push({ version: row.version, by: row.createdBy })
+      }
     }
     prior = config
   }

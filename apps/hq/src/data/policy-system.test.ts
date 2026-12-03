@@ -478,6 +478,74 @@ describe("the system form: restore", () => {
     }
   })
 
+  // Phase 5 can store a config that is not an object (a string, a number) and a founder repairs it
+  // with `replaceUnreadable`. The diff across such a version is one change at the root, so both the
+  // corrupt version and the repair after it must count as touching every path.
+  async function corruptThenRepair(db: Db, perDayAfterRepair: number, stored: unknown = "garbage") {
+    await db.insert(autonomyPolicies).values({
+      version: 3,
+      config: stored as PolicyConfig,
+      createdAt: at(3),
+      createdBy: "writer",
+    })
+    const policy = structuredClone(DEFAULT_POLICY)
+    policy.attempts.perItem = 2 // the trial's base, as the founder had it
+    policy.attempts.perDay = perDayAfterRepair
+    return savePolicy(db, {
+      baseVersion: 3,
+      replaceUnreadable: 3,
+      policy,
+      founderId: "founder-3",
+      decisions: FOUNDER_DECISIONS,
+      now: at(4),
+    })
+  }
+
+  it("a restore is refused when a stored non-object version and a founder's repair came after the trial, even when the repair sets the trial's value again (only the history refuses it)", async () => {
+    const test = await trial() // v1 perItem 2, v2 perDay 40 -> 20 (the applied version)
+    try {
+      await corruptThenRepair(test.db, 20) // v3 a stored string, v4 the repair: perDay 20 again
+      const read = await readPolicy(test.db)
+      expect(read.version).toBe(4)
+      expect(read.policy.attempts.perDay).toBe(20) // current equals applied: no value check can see it
+      await expectRefused(
+        test.db,
+        restoreInput({ from: 1, applied: 2, paths: ["attempts.perDay"] }),
+        /changed again in version 3/,
+        "attempts.perDay",
+      )
+      expect((await readPolicy(test.db)).policy.attempts.perDay).toBe(20)
+    } finally {
+      await test.close()
+    }
+  })
+
+  it("the same sequence with a repair to a different value, and with a stored number, is refused too", async () => {
+    const test = await trial()
+    try {
+      await corruptThenRepair(test.db, 30)
+      await expectRefused(
+        test.db,
+        restoreInput({ from: 1, applied: 2, paths: ["attempts.perDay"] }),
+        /changed again in version 3/,
+      )
+      expect((await readPolicy(test.db)).policy.attempts.perDay).toBe(30)
+    } finally {
+      await test.close()
+    }
+    const other = await trial()
+    try {
+      await corruptThenRepair(other.db, 20, 42)
+      await expectRefused(
+        other.db,
+        restoreInput({ from: 1, applied: 2, paths: ["attempts.perDay"] }),
+        /changed again in version 3/,
+      )
+    } finally {
+      await other.close()
+    }
+  })
+
   it("the old-fromVersion attack: a restore that would widen past a founder's later narrowing is refused and the narrower value stays", async () => {
     const test = await createHqTestDb()
     try {

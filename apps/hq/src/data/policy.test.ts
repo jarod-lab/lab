@@ -693,6 +693,54 @@ describe("guardrails in the stored policy", () => {
   })
 })
 
+describe("policyPathHistory over a stored config that is not an object", () => {
+  it("lists a stored string and a stored number, and the founder's repair after each, for every path (a change at the root touches all)", async () => {
+    const test = await createHqTestDb()
+    try {
+      const raw = (version: number, config: unknown) =>
+        test.db.insert(autonomyPolicies).values({
+          version,
+          config: config as PolicyConfig,
+          createdAt: at(version),
+          createdBy: "writer",
+        })
+      const repair = (version: number, by: string) =>
+        savePolicy(test.db, {
+          baseVersion: version,
+          replaceUnreadable: version,
+          policy: withLevel({ sentry: "open_pr" }),
+          founderId: by,
+          decisions: FOUNDER_DECISIONS,
+          now: at(version + 1),
+        })
+      await save(test.db, 0, withLevel({ sentry: "open_pr" }), { founderId: "f-1" }) // v1
+      await raw(2, "garbage") // v2: a string
+      await repair(2, "f-2") // v3: the repair, the same values as v1
+      await raw(4, 7) // v4: a number
+      await repair(4, "f-3") // v5: the repair
+      for (const path of [
+        "autonomy.sentry",
+        "attempts.perDay",
+        "guardrails.changeFailRate.limit",
+      ]) {
+        expect(await policyPathHistory(test.db, path, 1), path).toEqual([
+          { version: 2, by: "writer" },
+          { version: 3, by: "f-2" },
+          { version: 4, by: "writer" },
+          { version: 5, by: "f-3" },
+        ])
+        expect(await policyPathHistory(test.db, path, 3), path).toEqual([
+          { version: 4, by: "writer" },
+          { version: 5, by: "f-3" },
+        ])
+        expect(await policyPathHistory(test.db, path, 5), path).toEqual([])
+      }
+    } finally {
+      await test.close()
+    }
+  })
+})
+
 describe("an unreadable stored policy", () => {
   it("a stored {} throws PolicyUnreadable, never the defaults", async () => {
     const test = await createHqTestDb()

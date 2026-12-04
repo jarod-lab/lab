@@ -146,15 +146,20 @@ describe("rates on the fixture (7d)", () => {
   })
   it("resolved items whose attempts all lack a run cost are no_data, not $0.00, and the note counts them", () => {
     const { facts } = sdlcFixture()
-    // Every attempt of the fixture's resolved items loses its cost: 3 already had none.
-    const inScope = 3 + facts.attempts.filter((a) => a.costUnits !== null).length
+    // The resolved items are FAC-1, FAC-2 and FAC-6: 2 + 3 + 2 = 7 attempts in scope.
     const attempts = facts.attempts.map((a) => ({ ...a, costUnits: null }))
     const m = computeRateMetrics({ ...facts, attempts }, WINDOW).costPerResolved
     expect(m).toMatchObject({ state: "no_data", value: null, estimated: false })
-    expect(m.note).toBe(`${inScope} attempts have no run cost`)
+    expect(m.note).toBe("7 attempts have no run cost")
   })
   it("no resolved items is no_data with no cost note, not '0 attempts have no run cost'", () => {
     const m = computeRateMetrics(empty(), WINDOW).costPerResolved
+    expect(m).toMatchObject({ state: "no_data", value: null, estimated: false })
+    expect(m.note).toBe("")
+  })
+  it("a resolved item with no attempts at all is no_data with no note", () => {
+    const { facts } = sdlcFixture()
+    const m = computeRateMetrics({ ...facts, attempts: [] }, WINDOW).costPerResolved
     expect(m).toMatchObject({ state: "no_data", value: null, estimated: false })
     expect(m.note).toBe("")
   })

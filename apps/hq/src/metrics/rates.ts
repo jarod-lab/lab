@@ -268,7 +268,7 @@ export function computeRateMetrics(
     res.ids.size === 0 || costed === 0
       ? {
           ...noData(),
-          ...(res.ids.size > 0 && noRun > 0 ? { note: costNote } : {}),
+          ...(noRun > 0 ? { note: costNote } : {}),
           estimated: false,
         }
       : {

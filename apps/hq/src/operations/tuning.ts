@@ -25,12 +25,14 @@ import type { ReplayRow } from "../tuning/replay"
 import { unreadable } from "./autonomy"
 import { experimentSweepOperation } from "./experiment-sweep"
 import { defineOperation, type HqDeps, isoDate, requireFounder } from "./shared"
+import { proposalOperations } from "./tuning-proposals"
 import { UNTRUSTED as READ_UNTRUSTED } from "./work-read"
 
 /** The founder-only operations of tuning, in the plan's order. */
 export const FOUNDER_TUNING_OPERATIONS: readonly string[] = [
   "create_experiment",
   "decide_experiment",
+  "decide_tuning_proposal",
 ]
 
 const FOUNDER_ONLY =
@@ -324,5 +326,11 @@ export function tuningOperations(
 
   const run_experiment_sweep = experimentSweepOperation(deps, decisions)
 
-  return [create_experiment, decide_experiment, replay_policy_change, run_experiment_sweep] as const
+  return [
+    create_experiment,
+    decide_experiment,
+    replay_policy_change,
+    run_experiment_sweep,
+    ...proposalOperations(deps, decisions, enforcement),
+  ] as const
 }

@@ -111,7 +111,7 @@ import { resetWork, seedItem } from "./data/work.test.helpers"
 import { createProposal } from "./data/proposals"
 import { maximalSpecFields, specBody } from "./data/spec-guard.test.helpers"
 import { createSpec } from "./data/specs"
-import { entries, entryVersions, proposals, runs, spend } from "./db/schema"
+import { entries, entryVersions, proposals, runs, spend, tuningProposals } from "./db/schema"
 import { sdlcFixture as metricsFixture } from "./metrics/fixture"
 import { sdlcViewSchema } from "./operations/sdlc"
 import { DEFAULT_POLICY } from "./policy/defaults"
@@ -1236,6 +1236,168 @@ describe("create_experiment and decide_experiment: the real answers the fake mus
       expect(res.status).toBe(400)
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe("BAD_REQUEST")
     }
+  })
+})
+
+// get_tuning, run_tuner and decide_tuning_proposal: the real half of the contract row. The web
+// client, its schemas and the fake's answers are Task 14's; until then this pins what the fake must
+// match: the callers' statuses and codes, the exact keys of every reply and a decision's states.
+describe("get_tuning, run_tuner and decide_tuning_proposal: the real answers the fake must match (Task 14 adds the fake)", () => {
+  let hq: Awaited<ReturnType<typeof createHqHarness>>
+  const cookies = {} as Record<Caller, string>
+  const send = (as: Caller, method: "GET" | "POST", path: string, body?: unknown) =>
+    harnessFetch(hq.app, cookies[as])(`${BASE}${path}`, {
+      method,
+      headers: body === undefined ? {} : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  const errorCode = async (res: Response) =>
+    ((await res.json()) as { error: { code: string } }).error.code
+  const seedProposal = (id: string, kind: "experiment" | "promotion") =>
+    hq.db.insert(tuningProposals).values({
+      id,
+      kind,
+      status: "pending",
+      source: kind === "promotion" ? "earned_autonomy" : "tuner",
+      title: `Proposal ${id}`,
+      evidence: "Some evidence",
+      risk: "Some risk",
+      changes:
+        kind === "promotion"
+          ? [{ path: "autonomy.github_issue", before: "observe", after: "open_pr" }]
+          : [{ path: "attempts.perItem", before: 3, after: 2 }],
+      signalClass: kind === "promotion" ? "github_issue" : null,
+      dedupeKey: id,
+      createdAt: new Date("2026-11-17T12:00:00Z"),
+    })
+
+  beforeAll(async () => {
+    hq = await createHqHarness({ founderEmails: ["founder@example.com"] })
+    cookies.founder = (await hq.signUp("founder@example.com")).cookie
+    cookies["non-founder"] = (await hq.signUp("someone@example.com")).cookie
+    cookies["signed-out"] = ""
+  })
+  afterAll(async () => {
+    await hq.close()
+  })
+
+  it.each([
+    ["signed-out", 401, "UNAUTHORIZED"],
+    ["non-founder", 403, "FORBIDDEN"],
+  ] as const)(
+    "%s get_tuning, run_tuner and decide_tuning_proposal are %i",
+    async (as, status, code) => {
+      for (const [method, path, body] of [
+        ["GET", "/v1/tuning", undefined],
+        ["POST", "/v1/tuning/proposals/run", {}],
+        ["POST", "/v1/tuning/proposals/x/decision", { proposalId: "x", decision: "decline" }],
+      ] as const) {
+        const res = await send(as, method, path, body)
+        expect(res.status, path).toBe(status)
+        expect(await errorCode(res), path).toBe(code)
+      }
+    },
+  )
+
+  it("a founder's get_tuning is 200 with exactly the seven keys, and an empty hq reads as empty lists", async () => {
+    const res = await send("founder", "GET", "/v1/tuning")
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as Record<string, unknown>
+    expect(Object.keys(body).sort()).toEqual(
+      [
+        "changeLog",
+        "experimentPaths",
+        "experiments",
+        "guardrails",
+        "ladder",
+        "now",
+        "proposals",
+      ].sort(),
+    )
+    expect(body).toMatchObject({
+      experiments: [],
+      proposals: [],
+      changeLog: [],
+      experimentPaths: ["attempts.perItem", "attempts.perDay"],
+    })
+    const ladder = body.ladder as Record<string, unknown>[]
+    expect(ladder.map((e) => e.cls)).toEqual(["github_issue", "ci_failure", "sentry", "posthog"])
+    expect(Object.keys(ladder[0] ?? {}).sort()).toEqual(
+      [
+        "anchorItemId",
+        "blockedBy",
+        "cls",
+        "connected",
+        "counted",
+        "demotionDue",
+        "eligible",
+        "enforced",
+        "label",
+        "level",
+        "nextLevel",
+        "progress",
+        "rule",
+      ].sort(),
+    )
+    expect(Object.keys(body.guardrails as object).sort()).toEqual(
+      [
+        "attemptsPerFix",
+        "changeFailRate",
+        "failedRecovery",
+        "reworkRate",
+        "stillResolved24h",
+      ].sort(),
+    )
+  })
+
+  it("a proposal in get_tuning has exactly the eight keys of TunerProposalView", async () => {
+    await seedProposal("p-keys", "promotion")
+    const body = (await (await send("founder", "GET", "/v1/tuning")).json()) as {
+      proposals: Record<string, unknown>[]
+    }
+    expect(Object.keys(body.proposals[0] ?? {}).sort()).toEqual(
+      ["changes", "createdAt", "evidence", "id", "kind", "risk", "source", "title"].sort(),
+    )
+    await hq.db.delete(tuningProposals)
+  })
+
+  it("run_tuner answers created and existing for a founder", async () => {
+    const res = await send("founder", "POST", "/v1/tuning/proposals/run", {})
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ created: 0, existing: 0 })
+  })
+
+  it("decide_tuning_proposal: decline is 200 { status }, again is 409, an unknown id 404, a bad decision and a long note 400, the wrong kind 400", async () => {
+    await seedProposal("p-1", "promotion")
+    await seedProposal("p-2", "experiment")
+    const decide = (id: string, b: object) =>
+      send("founder", "POST", `/v1/tuning/proposals/${id}/decision`, { proposalId: id, ...b })
+    const wrongKind = await decide("p-2", { decision: "promote" })
+    expect(wrongKind.status).toBe(400)
+    expect(await errorCode(wrongKind)).toBe("BAD_REQUEST")
+    expect((await decide("p-1", { decision: "start" })).status).toBe(400)
+    expect((await decide("p-1", { decision: "maybe" })).status).toBe(400)
+    expect((await decide("p-1", { decision: "decline", note: "n".repeat(301) })).status).toBe(400)
+    expect((await decide("nope", { decision: "decline" })).status).toBe(404)
+    const declined = await decide("p-1", { decision: "decline" })
+    expect(declined.status).toBe(200)
+    expect(await declined.json()).toEqual({ status: "declined" })
+    const again = await decide("p-1", { decision: "decline" })
+    expect(again.status).toBe(409)
+    expect(await errorCode(again)).toBe("CONFLICT")
+    await hq.db.delete(tuningProposals)
+  })
+
+  it("a founder's start of an experiment proposal answers exactly status, experimentId and policyVersion", async () => {
+    await seedProposal("p-4", "experiment")
+    const started = await send("founder", "POST", "/v1/tuning/proposals/p-4/decision", {
+      proposalId: "p-4",
+      decision: "start",
+    })
+    expect(started.status).toBe(200)
+    const body = (await started.json()) as Record<string, unknown>
+    expect(Object.keys(body).sort()).toEqual(["experimentId", "policyVersion", "status"].sort())
+    expect(body).toMatchObject({ status: "accepted", policyVersion: 1 })
   })
 })
 

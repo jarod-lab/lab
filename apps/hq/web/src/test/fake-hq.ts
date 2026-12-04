@@ -191,6 +191,8 @@ const factoryStatusStrict = z.strictObject({
   }),
   // Designs: always sent too (how many are in review, waiting for a founder).
   designs: z.strictObject({ waitingForYou: z.number().int().min(0) }),
+  // Tuning (Phase 7): always sent too (experiments waiting for a founder plus pending promotions).
+  tuning: z.strictObject({ waitingForYou: z.number().int().min(0) }),
 })
 
 // get_digest's reply, as hq builds it: exactly these keys. `pipeline` is hq's own schema (strict at

@@ -161,6 +161,7 @@ describe("pickup", () => {
     expect(readdirSync(join(AGENT, "schedules")).sort()).toEqual([
       "nightly-digest.ts",
       "readiness-probes.ts",
+      "tuner.ts",
       "tuning-sweep.ts",
       "work-sweep.ts",
     ])

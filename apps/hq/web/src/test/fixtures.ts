@@ -74,6 +74,7 @@ export function factoryStatusFixture(overrides: Partial<FactoryStatus> = {}): Fa
     autonomy: { paused: false },
     intent: { activeGoals: 0, specsAwaitingItems: 0, pickup: "ask" },
     designs: { waitingForYou: 0 },
+    tuning: { waitingForYou: 0 },
     ...overrides,
   }
 }

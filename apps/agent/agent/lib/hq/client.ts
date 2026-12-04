@@ -616,6 +616,9 @@ export type QuestionView = z.infer<typeof questionViewReply>
 export type ContractItemView = z.infer<typeof contractItemReply>
 export type AttemptRequest = z.infer<typeof attemptRequestReply>
 export type SweepResult = z.infer<typeof sweepReply>
+const runTunerReply = z.object({ created: z.number().int(), existing: z.number().int() })
+export type RunTunerResult = z.infer<typeof runTunerReply>
+
 /** What hq's `run_experiment_sweep` reports: experiment ids per outcome, and the classes demoted. */
 export type ExperimentSweepResult = z.infer<typeof experimentSweepReply>
 
@@ -814,6 +817,8 @@ export interface HqClient {
   askQuestion(input: AskQuestionInput): Promise<QuestionView>
   getWorkItem(input: { itemId: string }): Promise<WorkItemDetail>
   runVerificationSweep(): Promise<SweepResult>
+  /** The weekly tuner: hq adds pending proposals a founder decides. It never changes policy. */
+  runTuner(): Promise<RunTunerResult>
   /**
    * Runs hq's experiment sweep once: it puts back what a tripped guardrail or a worse measure
    * ended, expires a widening nobody kept, and demotes an auto-merge class. It names nothing and
@@ -1015,6 +1020,7 @@ export function createHqClient(options: HqClientOptions): HqClient {
       call("POST", `/v1/work-items/${enc(itemId)}/questions`, questionViewReply, body),
     getWorkItem: ({ itemId }) => call("GET", `/v1/work-items/${enc(itemId)}`, workItemDetailReply),
     runVerificationSweep: () => call("POST", "/v1/work/verification-sweep", sweepReply, {}),
+    runTuner: () => call("POST", "/v1/tuning/proposals/run", runTunerReply, {}),
     runExperimentSweep: () => call("POST", "/v1/experiments/sweep", experimentSweepReply, {}),
     getReadiness: ({ repo } = {}) => call("GET", `/v1/readiness${query({ repo })}`, readinessReply),
     recordReadinessResults: ({ repo, results }) =>

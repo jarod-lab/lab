@@ -318,7 +318,9 @@ export interface SystemSave {
       }
 }
 
-const POLICY_LOCK = sql`select pg_advisory_xact_lock(hashtext('hq.autonomy_policy'))`
+/** The advisory lock every policy save takes first; the race tests name it to hold it. */
+export const POLICY_LOCK_KEY = "hq.autonomy_policy"
+const POLICY_LOCK = sql`select pg_advisory_xact_lock(hashtext(${POLICY_LOCK_KEY}))`
 
 const hasConstraint = (error: unknown, name: string): boolean => {
   for (let e: unknown = error, depth = 0; e && depth < 4; depth += 1) {

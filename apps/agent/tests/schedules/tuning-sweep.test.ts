@@ -92,7 +92,7 @@ describe("the tuning sweep schedule", () => {
     expect(logged("tuning_sweep_skipped")).toHaveLength(1)
   })
 
-  test("an hq that is down or refuses is logged and never thrown, after exactly one call", async () => {
+  test("the schedule calls the sweep once, logs a failure and never throws (hq down or refusing)", async () => {
     vi.stubEnv("HQ_BASE_URL", "http://hq.test")
     vi.stubEnv("HQ_AGENT_API_KEY", "k")
     const down = vi.fn(async () => {

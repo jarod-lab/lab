@@ -147,6 +147,10 @@ async function sweepOne(ctx: Ctx, id: string, result: SweepResult): Promise<void
     try {
       measured = await measureExperiment(db, first, now)
     } catch (error) {
+      // Only the facts cap (a window with more items than can be loaded, BAD_REQUEST) leaves an
+      // experiment unmeasurable. Anything else is a fault: it propagates for THIS experiment, which
+      // `runExperimentSweep` records as an error for it while it goes on with the others.
+      if (!(error instanceof AppError && error.code === "BAD_REQUEST")) throw error
       unmeasured = true
       reportError(error, { rule: "experiment_measure", experimentId: id })
     }
@@ -253,9 +257,10 @@ async function decide(
 
   // (4) running
   if (m.unmeasured || !m.measured) {
-    // It cannot be judged (its facts are over the cap). A widening still gets its end: once the
-    // window has run out by the clock it waits for a founder, so the TTL applies to it too.
-    if (exp.widening && windowEnded(exp, now)) {
+    // It cannot be judged (its facts are over the cap), and must not stay running for ever: once the
+    // window has run out by the clock it waits for a founder. A widening then has the 7 days of any
+    // widening that waits; a non-widening one has no expiry, a founder decides.
+    if (windowEnded(exp, now)) {
       return hold(tx, exp, now, "It could not be measured when its window ended", null)
     }
     return { done: "none" }
@@ -289,6 +294,9 @@ async function decide(
       await noteProgress(tx, exp, evaluation, now)
       return { done: "none" }
     case "keep":
+      // Only a non-widening experiment with autoKeep is ever kept by the sweep. The evaluator says
+      // `keep` for no other, so this is a second lock on the door: a founder keeps every widening one.
+      if (exp.widening || !exp.autoKeep) return hold(tx, exp, now, evaluation.reason, evaluation)
       await finish(tx, exp, {
         status: "kept",
         decision: "kept_auto",
@@ -326,6 +334,28 @@ async function decide(
   }
 }
 
+/**
+ * Every write to an experiment's row goes through here and only reaches a LIVE one. Under its lock,
+ * with the status read again inside it, a row that is already terminal is never what the sweep is
+ * deciding on, so this finds one row every time; if it ever does not (a founder's decision that
+ * somehow committed in between), it throws, the transaction rolls back with the restoring policy
+ * version in it, and the founder's decision stands, instead of being overwritten.
+ */
+async function updateLive(
+  tx: Tx,
+  id: string,
+  set: Partial<typeof experiments.$inferInsert>,
+): Promise<void> {
+  const rows = await tx
+    .update(experiments)
+    .set(set)
+    .where(and(eq(experiments.id, id), inArray(experiments.status, [...LIVE_EXPERIMENT_STATUSES])))
+    .returning({ id: experiments.id })
+  if (rows.length === 0) {
+    throw new AppError("CONFLICT", "The experiment is no longer live: nothing was written")
+  }
+}
+
 const NOTE_MAX = 300
 const cap = (text: string) => (text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1)}…` : text)
 
@@ -353,15 +383,12 @@ async function hold(
   reason: string,
   evaluation: EvalResult | null,
 ): Promise<Outcome> {
-  await tx
-    .update(experiments)
-    .set({
-      status: "awaiting_founder",
-      ...(evaluation
-        ? { result: { progress: evaluation.progress, sofar: evaluation.sofar, reason } }
-        : {}),
-    })
-    .where(eq(experiments.id, exp.id))
+  await updateLive(tx, exp.id, {
+    status: "awaiting_founder",
+    ...(evaluation
+      ? { result: { progress: evaluation.progress, sofar: evaluation.sofar, reason } }
+      : {}),
+  })
   await tx.insert(experimentEvents).values({
     id: crypto.randomUUID(),
     experimentId: exp.id,
@@ -381,10 +408,9 @@ async function hold(
 async function noteProgress(tx: Tx, exp: Row, e: EvalResult, now: Date): Promise<void> {
   const stored = exp.result as { progress?: { label?: string }; sofar?: string } | null
   if (stored?.progress?.label === e.progress.label && stored.sofar === e.sofar) return
-  await tx
-    .update(experiments)
-    .set({ result: { progress: e.progress, sofar: e.sofar, reason: e.reason } })
-    .where(eq(experiments.id, exp.id))
+  await updateLive(tx, exp.id, {
+    result: { progress: e.progress, sofar: e.sofar, reason: e.reason },
+  })
   await tx.insert(experimentEvents).values({
     id: crypto.randomUUID(),
     experimentId: exp.id,
@@ -465,10 +491,7 @@ async function revertAll(
  */
 async function failRestore(ctx: Ctx, tx: Tx, exp: Row, refusal: PolicyRefused): Promise<Outcome> {
   if (exp.status === "revert_failed") return { done: "none" }
-  await tx
-    .update(experiments)
-    .set({ status: "revert_failed", decision: "revert_failed" })
-    .where(eq(experiments.id, exp.id))
+  await updateLive(tx, exp.id, { status: "revert_failed", decision: "revert_failed" })
   await tx.insert(experimentEvents).values({
     id: crypto.randomUUID(),
     experimentId: exp.id,
@@ -496,16 +519,13 @@ async function finish(
     detail: Record<string, unknown>
   },
 ): Promise<void> {
-  await tx
-    .update(experiments)
-    .set({
-      status: o.status,
-      decision: o.decision,
-      decidedBy: SYSTEM.id,
-      decidedAt: o.now,
-      endedVersion: o.endedVersion,
-    })
-    .where(eq(experiments.id, exp.id))
+  await updateLive(tx, exp.id, {
+    status: o.status,
+    decision: o.decision,
+    decidedBy: SYSTEM.id,
+    decidedAt: o.now,
+    endedVersion: o.endedVersion,
+  })
   await tx.insert(experimentEvents).values({
     id: crypto.randomUUID(),
     experimentId: exp.id,

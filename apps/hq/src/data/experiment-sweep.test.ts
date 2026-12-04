@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { setErrorReporter } from "@lab/errors"
 import { eq, sql } from "drizzle-orm"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -34,6 +35,7 @@ import {
 } from "./experiments"
 import { runExperimentSweep } from "./experiment-sweep"
 import * as experimentsModule from "./experiments"
+import * as ladderModule from "./ladder"
 import { buildEnforcement, listPolicyChanges, readPolicy, savePolicy } from "./policy"
 import { seedAttempt, seedItem, seedPullRequest } from "./work.test.helpers"
 
@@ -83,6 +85,10 @@ describe("the experiment sweep on in-process Postgres", () => {
   })
   afterAll(async () => {
     await test.close()
+  })
+  afterEach(() => {
+    setErrorReporter(undefined)
+    vi.restoreAllMocks()
   })
   beforeEach(async () => {
     // The append-only triggers spare TRUNCATE.
@@ -330,7 +336,7 @@ describe("the experiment sweep on in-process Postgres", () => {
 
   // ---- a founder's edit --------------------------------------------------------------------------
 
-  it("a founder edit of the path mid-experiment makes it superseded and leaves the founder's value; a system demotion of its path does not supersede it", async () => {
+  it("a founder edit of the path mid-experiment makes it superseded and leaves the founder's value; a system demotion of its autonomy path does not supersede it", async () => {
     const edited = await start()
     await founderEdit((p) => void (p.attempts.perDay = 30), after(0, 2))
     const out = await sweep(after(1))
@@ -641,7 +647,7 @@ describe("the experiment sweep on in-process Postgres", () => {
     expect(await versions()).toBe(before)
   })
 
-  it("a demotion refused because a founder moved the class meanwhile is skipped, and its policy_refused row follows the commit", async () => {
+  it("a demotion refused because the sentry ceiling was lowered (every save of this policy is then refused) is skipped, and its policy_refused row follows the commit", async () => {
     // sentry sits at open_pr, then the founders lower its ceiling: every save of this policy is refused
     await autoMergeClass((p) => void (p.autonomy.sentry = "open_pr"))
     const out = await runExperimentSweep(db(), {
@@ -659,7 +665,51 @@ describe("the experiment sweep on in-process Postgres", () => {
     })
   })
 
+  it("a class a founder moved below auto_merge between the ladder read and the demotion is left alone: nothing is saved, no policy_refused row, the founder's value stands", async () => {
+    await autoMergeClass()
+    // the sweep reads the ladder (github_issue at auto_merge, demotion due), and a founder lowers the
+    // class before the demotion's own transaction looks at the stored value
+    const original = ladderModule.ladderFor
+    let moved = false
+    vi.spyOn(ladderModule, "ladderFor").mockImplementation(async (...args) => {
+      const ladder = await original(...args)
+      if (!moved) {
+        moved = true
+        await founderEdit((p) => void (p.autonomy.github_issue = "open_pr"), T0)
+      }
+      return ladder
+    })
+    const out = await runExperimentSweep(db(), { now: T0, decisions: ALLOWING })
+    expect(moved).toBe(true)
+    expect(out).toMatchObject({ ...EMPTY, evaluated: 0 })
+    expect(await versions()).toBe(2) // the starting policy and the founder's own edit, nothing else
+    expect((await readPolicy(db())).policy.autonomy.github_issue).toBe("open_pr")
+    expect(await refusals()).toHaveLength(0)
+    const log = (await listPolicyChanges(db(), { limit: 5 })).changes
+    expect(log.map((c) => c.by)).not.toContain("system:tuning")
+  })
+
   // ---- one failed measure does not stop the others ------------------------------------------------
+
+  /** One more item than the facts cap, all created at `created`: a window holding them is over the cap. */
+  const bulkItems = (created: Date) =>
+    db()
+      .insert(workItems)
+      .values(
+        Array.from({ length: 2001 }, (_, i) => ({
+          id: crypto.randomUUID(),
+          title: `Bulk ${i}`,
+          repo: "acme/web",
+          source: "github_issue" as const,
+          state: "triage" as const,
+          cycle: 1,
+          createdByType: "system" as const,
+          createdById: "test",
+          createdAt: created,
+          updatedAt: created,
+          stateChangedAt: created,
+        })),
+      )
 
   it("one experiment whose measure fails (more than 2000 items in its window) is recorded and skipped: the others are still swept", async () => {
     const stuck = await start({ changes: [{ path: "attempts.perItem", after: 2 }] })
@@ -667,50 +717,66 @@ describe("the experiment sweep on in-process Postgres", () => {
     await sweep(after(1)) // the widening waits for a founder at day 1
     expect((await row(expiring.experimentId)).status).toBe("awaiting_founder")
     // 2001 items created in the stuck experiment's window: its measure is BAD_REQUEST
-    const created = after(1, 1)
-    await db()
-      .insert(workItems)
-      .values(
-        Array.from({ length: 2001 }, (_, i) => ({
-          id: crypto.randomUUID(),
-          title: `Bulk ${i}`,
-          repo: "acme/web",
-          source: "github_issue" as const,
-          state: "triage" as const,
-          cycle: 1,
-          createdByType: "system" as const,
-          createdById: "test",
-          createdAt: created,
-          updatedAt: created,
-          stateChangedAt: created,
-        })),
-      )
+    await bulkItems(after(1, 1))
+    const reported: Record<string, unknown>[] = []
+    setErrorReporter((_error, context) => void reported.push(context ?? {}))
     const out = await sweep(after(1 + WIDENING_TTL_DAYS))
     expect(out.reverted).toEqual([expiring.experimentId])
     expect((await row(expiring.experimentId)).status).toBe("reverted")
-    expect((await row(stuck.experimentId)).status).toBe("running")
+    // the facts cap is recorded against the experiment it hit, and not a reason to stop the others
+    expect(reported).toContainEqual(
+      expect.objectContaining({ rule: "experiment_measure", experimentId: stuck.experimentId }),
+    )
+    // its window ended by the clock (7 days) while it could not be measured: it waits for a founder
+    expect(out.awaitingFounder).toEqual([stuck.experimentId])
+    expect((await row(stuck.experimentId)).status).toBe("awaiting_founder")
+  }, 60_000)
+
+  it("an experiment that cannot be measured and is not a widening waits for a founder when its window ends, and is never expired", async () => {
+    const { experimentId } = await start({ changes: [{ path: "attempts.perItem", after: 2 }] })
+    await bulkItems(after(0, 1))
+    expect(await sweep(after(3))).toMatchObject({ ...EMPTY, evaluated: 1 }) // window still open
+    expect((await row(experimentId)).status).toBe("running")
+    expect(await sweep(after(7))).toMatchObject({ ...EMPTY, awaitingFounder: [experimentId] })
+    expect(await events(experimentId)).toContain("awaiting_founder")
+    const settled = await tableCounts()
+    for (const day of [8, 7 + WIDENING_TTL_DAYS, 60]) {
+      expect(await sweep(after(day))).toMatchObject({ ...EMPTY, evaluated: 1 })
+    }
+    expect(await tableCounts()).toEqual(settled) // no expiry, no new row: a founder decides
+    expect((await row(experimentId)).status).toBe("awaiting_founder")
+    expect((await readPolicy(db())).policy.attempts.perItem).toBe(2)
+  }, 60_000)
+
+  it("a measure that fails for any reason but the facts cap is recorded against that experiment and the others are still swept", async () => {
+    const broken = await start({ changes: [{ path: "attempts.perItem", after: 2 }] })
+    const expiring = await start({ ...WIDEN, window: { kind: "days", n: 1 } })
+    await sweep(after(1)) // the widening waits for a founder
+    const eventsBefore = await events(broken.experimentId)
+    const original = experimentsModule.measureExperiment
+    // the sweep goes oldest first, so the first measure it asks for is the broken one's
+    let calls = 0
+    vi.spyOn(experimentsModule, "measureExperiment").mockImplementation(async (...args) => {
+      calls += 1
+      if (calls === 1) throw new Error("the facts store fell over")
+      return original(...args)
+    })
+    const reported: Record<string, unknown>[] = []
+    setErrorReporter((_error, context) => void reported.push(context ?? {}))
+    const out = await sweep(after(1 + WIDENING_TTL_DAYS))
+    expect(out.reverted).toEqual([expiring.experimentId])
+    expect(reported).toContainEqual(
+      expect.objectContaining({ rule: "experiment_sweep", experimentId: broken.experimentId }),
+    )
+    // a fault is not a cap: the experiment is neither judged nor moved on, it is tried again next time
+    expect((await row(broken.experimentId)).status).toBe("running")
+    expect(await events(broken.experimentId)).toEqual(eventsBefore)
   }, 60_000)
 
   it("a widening that cannot be measured when its window ends waits for a founder, so the 7 days still apply", async () => {
     const { experimentId } = await start({ ...WIDEN, window: { kind: "days", n: 1 } })
     const created = after(0, 1)
-    await db()
-      .insert(workItems)
-      .values(
-        Array.from({ length: 2001 }, (_, i) => ({
-          id: crypto.randomUUID(),
-          title: `Bulk ${i}`,
-          repo: "acme/web",
-          source: "github_issue" as const,
-          state: "triage" as const,
-          cycle: 1,
-          createdByType: "system" as const,
-          createdById: "test",
-          createdAt: created,
-          updatedAt: created,
-          stateChangedAt: created,
-        })),
-      )
+    await bulkItems(created)
     expect(await sweep(after(0, 12))).toMatchObject({ ...EMPTY, evaluated: 1 }) // window still open
     expect((await row(experimentId)).status).toBe("running")
     expect(await sweep(after(1))).toMatchObject({ ...EMPTY, awaitingFounder: [experimentId] })

@@ -59,7 +59,7 @@ describe("run_experiment_sweep (real app on PGlite)", () => {
   }
   const sweep = (as: Parameters<typeof hq.call>[0]) => post(as, "/v1/experiments/sweep")
 
-  it("with the agent key it is 200: a widening nobody kept waits at the end of its window and is put back a week later, as the system", async () => {
+  it("the sweep with the agent key is 200: a widening nobody kept waits at the end of its window and is put back a week later, as the system", async () => {
     const made = await post({ cookie: founder.cookie }, "/v1/experiments", draft)
     expect(made.status).toBe(200)
     const id = made.body.experimentId as unknown as string
@@ -101,7 +101,7 @@ describe("run_experiment_sweep (real app on PGlite)", () => {
     expect((await sweep({ cookie: stranger.cookie })).status).toBe(403)
   })
 
-  it("decide_experiment with the agent key is FORBIDDEN, minted with the decide action or not, and the sweep cannot keep a widening", async () => {
+  it("decide_experiment with it is FORBIDDEN (the agent key), minted with the decide action or not, and the sweep cannot keep a widening", async () => {
     const made = await post({ cookie: founder.cookie }, "/v1/experiments", draft)
     const id = made.body.experimentId as unknown as string
     clock = new Date(START.getTime() + DAY)

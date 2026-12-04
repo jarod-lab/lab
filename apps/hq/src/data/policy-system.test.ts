@@ -636,7 +636,7 @@ describe("the system form: restore", () => {
   // names a founder's own newest save of a candidate path is refused by the live `experiments` row
   // (status, base and applied version, paths, each `after`) and by nothing else. Task 10's row-check
   // mutant must make this test fail, and so must the history-check mutant (its last case).
-  it("a restore naming a founder's own Runner save that no experiment made is refused: a founder narrows attempts.perDay 60 to 40 as version 9, then restore { fromVersion 8, appliedVersion 9 } under an unknown experimentId, under a live experiment on another path and under a live experiment whose versions are 3 and 4 each throws PolicyRefused and writes no version (the attack)", async () => {
+  it("a restore naming a founder's own Runner save that no experiment made is refused: a founder narrows attempts.perDay 60 to 40 as version 9, then restore { fromVersion 8, appliedVersion 9, paths attempts.perDay } under an unknown experimentId, under a live experiment on another path and under a live experiment whose versions are 3 and 4 each throws PolicyRefused and writes no version (the attack)", async () => {
     const test = await createHqTestDb()
     try {
       for (let n = 1; n <= 7; n += 1) await founder(test.db, (p) => perItem(p, n % 2 === 0 ? 3 : 2))
@@ -750,11 +750,27 @@ describe("the system form: restore", () => {
       await expectRefused(test.db, call(), /stored before differs/)
       await restoreRow()
 
-      // every live status is restorable, and the row the real start made is accepted
-      for (const status of ["awaiting_founder", "revert_failed"] as const) {
+      // every live status is restorable: a restore with the row patched to each is ACCEPTED (and its
+      // transaction rolled back, so the next status meets the same policy), so a check narrowed to
+      // "running" or to "running or awaiting" would refuse one of them and fail here
+      const ROLLBACK = new Error("roll the accepted restore back")
+      for (const status of ["running", "awaiting_founder", "revert_failed"] as const) {
         await patch({ status })
+        let accepted: { version: number; changes: unknown } | null = null
+        await expect(
+          test.db.transaction(async (tx) => {
+            accepted = await savePolicy(test.db, { ...call(), tx })
+            throw ROLLBACK
+          }),
+        ).rejects.toBe(ROLLBACK)
+        expect(accepted, status).toMatchObject({
+          version: 3,
+          changes: [{ path: "attempts.perDay", before: 20, after: 40 }],
+        })
+        expect((await readPolicy(test.db)).version, status).toBe(2) // nothing was left behind
         await restoreRow()
       }
+      // and the row the real start made, as it stands, is accepted for good
       const saved = await savePolicy(test.db, call())
       expect(saved.changes).toEqual([{ path: "attempts.perDay", before: 20, after: 40 }])
     } finally {
@@ -1202,6 +1218,11 @@ describe("only the sweep builds a system save", () => {
     // the scan reads the tree: a path change that emptied it must not pass
     expect(files.length).toBeGreaterThan(100)
     expect(files.some((f) => f.endsWith("data/policy.ts"))).toBe(true)
+    // the scan sees the one file it allows: were the sweep's file renamed or moved, this fails
+    // instead of the allowed set quietly naming nothing
+    expect(
+      BUILDS_SYSTEM_SAVE.test(readFileSync(join(root, "data/experiment-sweep.ts"), "utf8")),
+    ).toBe(true)
     const offenders = files
       .filter((f) => BUILDS_SYSTEM_SAVE.test(readFileSync(f, "utf8")))
       .map((f) => f.replace(`${root}`, "").replace(/^\/?/, ""))

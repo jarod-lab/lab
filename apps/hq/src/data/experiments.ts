@@ -92,9 +92,12 @@ const show = (v: unknown): string => (typeof v === "string" ? v : JSON.stringify
 
 const bad = (message: string, hint?: string) => new AppError("BAD_REQUEST", message, { hint })
 
+/** The advisory lock key of one experiment (the race tests name it to watch who holds it). */
+export const experimentLockKey = (experimentId: string) => `hq.experiment:${experimentId}`
+
 /** The lock a decision on one experiment (and the sweep over it) takes, before the policy lock. */
 export async function lockExperiment(tx: Reader, experimentId: string): Promise<void> {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`hq.experiment:${experimentId}`}))`)
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${experimentLockKey(experimentId)}))`)
 }
 
 export const lockStart = (tx: Reader) =>

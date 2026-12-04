@@ -15,6 +15,7 @@ import type {
   PolicyChangeView,
   Proposal,
   ReadinessView,
+  SdlcView,
   SessionUser,
   SpecDetail,
   WorkBoard,
@@ -22,6 +23,8 @@ import type {
 } from "../api/schemas"
 import { autonomyRoutes, isAutonomyPath } from "./fake-autonomy"
 import { designRoutes, designsWaitingOf, isUnroutedDesignPath } from "./fake-designs"
+import type { SdlcRange } from "../../../src/metrics/constants"
+import { isSdlcRange, sdlcStrict } from "./fake-sdlc"
 import { intentCountsOf, intentRoutes, isUnroutedIntentPath } from "./fake-intent"
 import { isWorkPath, workCountsOf, workRoutes } from "./fake-work"
 import {
@@ -33,6 +36,7 @@ import {
   goalsFixture,
   policyFixture,
   readinessFixture,
+  sdlcByRangeFixture,
   specsFixture,
   workBoardFixture,
   workItemsFixture,
@@ -101,6 +105,11 @@ export interface FakeHqState {
   designRevisions: Record<string, string | null>
   /** What `get_readiness` answers; an attestation, a probe request and a setup change it. */
   readiness: ReadinessView
+  /**
+   * What `get_sdlc` answers for each range. A fixture hq's own schema, key set or shape would
+   * refuse is a FakeHqError, as for every other read.
+   */
+  sdlc: Record<SdlcRange, SdlcView>
   /** `list_policy_changes`, newest first. */
   policyChanges: PolicyChangeView[]
   /** `list_policy_audit`, newest first. */
@@ -332,6 +341,7 @@ export function createFakeHq(initial: Partial<FakeHqState> = {}): FakeHq {
     autonomy,
     autonomyUnreadable: null,
     readiness: readinessFixture(),
+    sdlc: sdlcByRangeFixture(),
     policyChanges: [],
     audit: [],
     mergeVerdicts: {},
@@ -352,6 +362,14 @@ export function createFakeHq(initial: Partial<FakeHqState> = {}): FakeHq {
     throw error
   }
   strictFactoryStatus(false)
+  for (const range of ["24h", "7d", "30d"] as const) {
+    const parsed = sdlcStrict.safeParse(state.sdlc[range])
+    if (!parsed.success || parsed.data.range !== range) {
+      throw new FakeHqError(
+        `sdlc ${range} is not what hq returns: ${parsed.success ? "wrong range" : parsed.error.message}`,
+      )
+    }
+  }
   const work = workRoutes({
     state,
     json,
@@ -384,6 +402,18 @@ export function createFakeHq(initial: Partial<FakeHqState> = {}): FakeHq {
     const error = new FakeHqError(message)
     if (record) fakeViolations.push(error)
     throw error
+  }
+  function sdlcReply(search: URLSearchParams): Response {
+    // get_sdlc's input: exactly one of 24h, 7d, 30d, and nothing else.
+    const range = search.get("range")
+    if (!isSdlcRange(range)) return appError(400, "BAD_REQUEST", "Invalid input")
+    const parsed = sdlcStrict.safeParse(state.sdlc[range])
+    if (!parsed.success) {
+      const error = new FakeHqError(`sdlc is not what hq returns: ${parsed.error.message}`)
+      fakeViolations.push(error)
+      throw error
+    }
+    return json(200, parsed.data)
   }
   const clock = fakeClock(() => state.factoryStatus.now)
   /** The counts the status carries after a goal, a spec, an item or a design changed. */
@@ -573,6 +603,7 @@ export function createFakeHq(initial: Partial<FakeHqState> = {}): FakeHq {
       "/v1/factory/status": () => json(200, strictFactoryStatus(true)),
       "/v1/digest": () => digestReply(search),
       "/v1/policy": () => json(200, state.policy),
+      "/v1/sdlc": () => sdlcReply(search),
     }
     const read = method === "GET" ? reads[path] : undefined
     const isDecision = method === "POST" && decision !== null

@@ -152,6 +152,7 @@ export async function loadReplayItems(
       }
     }
     items.push({
+      repo: item.repo,
       itemId: item.id,
       displayId: displayId(item.number),
       title: item.title,
@@ -233,7 +234,14 @@ export async function replayPolicyChange(
     const blockedBy = verdict.ok ? null : verdict.violations
     const after: PolicyConfig = verdict.ok ? verdict.policy : before
 
-    const items = await loadReplayItems(tx, { days, now })
+    // Each item is judged by its own repo's readiness; a repo with no results is locked (null), as
+    // in production. The change itself was validated above against the repo with the fewest reached.
+    const loaded = await loadReplayItems(tx, { days, now })
+    const byRepo = new Map<string, UnlockRow[] | null>()
+    for (const repo of new Set(loaded.map((i) => i.repo ?? ""))) {
+      byRepo.set(repo, await loadUnlocks(tx, decisions, now, repo))
+    }
+    const items = loaded.map((i) => ({ ...i, unlocks: byRepo.get(i.repo ?? "") ?? null }))
     const report = replayPolicy({ items, before, after, decisions, unlocks })
 
     const notes: string[] = [...report.notes]
@@ -247,11 +255,10 @@ export async function replayPolicyChange(
     }
     const touches = (f: (path: string) => boolean) => changes.some((c) => f(c.path))
     if (touches((p) => p.startsWith("autonomy.") || p === "autoMerge.maxDiffLines")) {
-      // `loadUnlocks` answers with the repo that has the fewest reached checks, for every item: it
-      // can only make a merge or a start by policy harder than each item's own repo would, never easier.
       notes.push(
-        "Readiness is taken from the repo with the fewest reached checks for every item, so a merge " +
-          "or start by policy is never easier here than in the item's own repo.",
+        "Each item is judged by its own repo's readiness checks (a repo with no results is locked, " +
+          "as in production); the change itself is validated against the repo with the fewest " +
+          "reached checks.",
       )
     }
     if (touches((p) => p === "attempts.perItem" || p === "attempts.perDay")) {

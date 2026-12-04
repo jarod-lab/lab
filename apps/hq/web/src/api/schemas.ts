@@ -11,6 +11,9 @@ import {
   type SignalClass,
 } from "../../../src/policy/constants"
 import { GUARDRAIL_IDS, type GuardrailId } from "../../../src/policy/guardrails"
+import { METRIC_IDS, SDLC_RANGES } from "../../../src/metrics/constants"
+import type { MetricValue, SdlcView } from "../../../src/metrics/types"
+import { SIGNAL_SOURCES } from "../../../src/work/machine"
 
 import {
   commentState,
@@ -559,3 +562,80 @@ export const setupReplySchema = z.object({
   message: z.string().nullable(),
 })
 export type SetupReply = z.infer<typeof setupReplySchema>
+
+// get_sdlc (Phase 7): the web's mirror of `sdlcViewSchema` in operations/sdlc.ts (that file imports
+// hq's data layer, which the browser bundle cannot). The contract test parses the real body with
+// both and compares the fixture to it value for value.
+export type { MetricValue, SdlcView }
+const sdlcNumber = z.number().nullable()
+const metricValueSchema = z.object({
+  id: z.enum(METRIC_IDS),
+  label: z.string(),
+  state: z.enum(["value", "no_data", "not_connected"]),
+  value: sdlcNumber,
+  unit: z.enum(["percent", "minutes", "count", "ratio", "usd"]),
+  n: z.number().int().nullable(),
+  lowSample: z.boolean(),
+  previous: sdlcNumber,
+  trend: z.enum(["better", "worse", "same"]).nullable(),
+  guardrail: z
+    .object({
+      state: z.enum(["within", "watch", "breached", "no_data"]),
+      kind: z.enum(["guardrail", "target"]),
+      direction: z.enum(["max", "min"]),
+      limit: z.number(),
+    })
+    .nullable(),
+  note: z.string(),
+})
+export const sdlcViewSchema = z.object({
+  range: z.enum(SDLC_RANGES),
+  from: iso,
+  to: iso,
+  generatedAt: iso,
+  groups: z.array(
+    z.object({
+      id: z.enum(["instability", "throughput", "efficiency", "outcome"]),
+      title: z.string(),
+      sub: z.string(),
+      tiles: z.array(metricValueSchema),
+    }),
+  ),
+  goals: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      label: z.string(),
+      unit: z.string(),
+      current: sdlcNumber,
+      target: z.number(),
+      progressPct: sdlcNumber,
+    }),
+  ),
+  stages: z.array(
+    z.object({
+      stage: z.enum(["triage", "plan", "attempt", "review"]),
+      medianMinutes: sdlcNumber,
+      n: z.number().int(),
+    }),
+  ),
+  deploy: z.object({ connected: z.literal(false) }),
+  series: z.array(z.object({ start: iso, label: z.string(), count: z.number().int() })),
+  sources: z.array(
+    z.object({
+      source: z.enum(SIGNAL_SOURCES),
+      connected: z.boolean(),
+      items: z.number().int().nullable(),
+      autoResolvedPct: sdlcNumber,
+      medianMinutes: sdlcNumber,
+      reopened: z.number().int().nullable(),
+    }),
+  ),
+  roles: z.array(
+    z.object({
+      role: z.enum(["triager", "fixer", "reviewer", "verifier"]),
+      count: z.number().int(),
+      detail: z.array(z.object({ label: z.string(), count: z.number().int() })),
+    }),
+  ),
+}) satisfies z.ZodType<SdlcView>

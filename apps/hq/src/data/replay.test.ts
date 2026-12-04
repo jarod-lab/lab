@@ -20,7 +20,7 @@ import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import type { FounderDecisions, PolicyConfig } from "../policy/types"
 import { PolicyUnreadable, insertPolicyVersion } from "./policy"
 import { WIDENING_NOTE } from "../tuning/replay"
-import { replayOperations } from "../operations/tuning"
+import { tuningOperations } from "../operations/tuning"
 import { loadReplayItems, replayPolicyChange } from "./replay"
 import { resetSdlc } from "./sdlc.test.helpers"
 import { seedAttempt, seedItem, seedPullRequest } from "./work.test.helpers"
@@ -108,6 +108,7 @@ describe("replay on past incidents (PGlite)", () => {
     at?: Date
     cls?: "github_issue" | "ci_failure"
     files?: string[]
+    repo?: string
     title?: string
     state?: "done" | "reopened" | "stopped" | "review"
     pr?: boolean
@@ -119,6 +120,7 @@ describe("replay on past incidents (PGlite)", () => {
       source: o.cls ?? "ci_failure",
       state: o.state ?? "done",
       title: o.title ?? `Incident ${o.n}`,
+      repo: o.repo,
       now: at,
     })
     const attempt = await seedAttempt(hq.db, item.id, {
@@ -132,7 +134,11 @@ describe("replay on past incidents (PGlite)", () => {
       .set({ reviewedHeadSha: HEAD, reviewerVerdict: "approve" })
       .where(eq(attempts.id, attempt.id))
     if (o.pr !== false) {
-      const pr = await seedPullRequest(hq.db, item.id, { number: 100 + o.n, openedAt: at })
+      const pr = await seedPullRequest(hq.db, item.id, {
+        number: 100 + o.n,
+        openedAt: at,
+        repo: o.repo,
+      })
       await hq.db
         .update(pullRequests)
         .set({
@@ -412,6 +418,15 @@ describe("replay on past incidents (PGlite)", () => {
       expect(report.notes.join(" ")).toContain("2 items have a pull request that was never merged")
     })
 
+    it("an item in a repo with no readiness results stays with a founder: its own repo is locked, not borrowed", async () => {
+      await savePolicyRow(STORED_MERGING)
+      await incident({ n: 1 })
+      await incident({ n: 2, repo: "acme/unready" })
+      const report = await replay([{ path: "autonomy.ci_failure", after: "auto_merge" }], DECIDED)
+      expect(report.mergeByPolicy).toBe(1)
+      expect(report.mergeStaysFounder.reasons).toMatchObject({ readiness: 1 })
+    })
+
     it("says what the record cannot: a widening, the worst repo's readiness, founder requests", async () => {
       await incident({ n: 1, pr: false })
       const wide = await replay([{ path: "attempts.perDay", after: 50 }])
@@ -449,7 +464,9 @@ describe("replay on past incidents (PGlite)", () => {
   })
 
   it("replay_policy_change declares itself read-only and idempotent", () => {
-    const [op] = replayOperations({ db: hq.db, now: () => NOW })
-    expect(op.hints).toMatchObject({ readOnly: true, idempotent: true })
+    const op = tuningOperations({ db: hq.db, now: () => NOW }).find(
+      (o) => o.name === "replay_policy_change",
+    )
+    expect(op?.hints).toMatchObject({ readOnly: true, idempotent: true })
   })
 })

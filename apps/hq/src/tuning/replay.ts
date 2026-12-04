@@ -45,6 +45,12 @@ export interface ReplayItem {
   itemAttemptsUsed: number
   /** The limit stored on the item; null reads as the policy's per-item limit. */
   itemAttemptLimit: number | null
+  /**
+   * The readiness this item's own repo has (null: none, which is locked). Unset: the report's.
+   */
+  unlocks?: UnlockRow[] | null
+  /** The repo the item belongs to: how the data layer finds its readiness. */
+  repo?: string
   /** Null when the item has no MERGED pull request: only a merge counts as one. */
   merge: MergeFacts | null
   /** The item has a pull request that was opened or closed but never merged (not counted). */
@@ -186,18 +192,19 @@ export function replayPolicy(i: {
       // The Eve spend cap is not replayed (headroom is in `limits`): assume room.
       headroomPercent: 100,
     })
-    const startB = evaluateStart(startFacts("agent_start"), before, decisions, unlocks)
-    const startA = evaluateStart(startFacts("agent_start"), after, decisions, unlocks)
-    const dispB = evaluateStart(startFacts("policy_dispatch"), before, decisions, unlocks)
-    const dispA = evaluateStart(startFacts("policy_dispatch"), after, decisions, unlocks)
+    const itemUnlocks = it.unlocks === undefined ? unlocks : it.unlocks
+    const startB = evaluateStart(startFacts("agent_start"), before, decisions, itemUnlocks)
+    const startA = evaluateStart(startFacts("agent_start"), after, decisions, itemUnlocks)
+    const dispB = evaluateStart(startFacts("policy_dispatch"), before, decisions, itemUnlocks)
+    const dispA = evaluateStart(startFacts("policy_dispatch"), after, decisions, itemUnlocks)
     const label = (v: typeof startB) => (v.allowed ? "allowed" : v.reason)
     if (startB.allowed && !startA.allowed) startsRefused++
     if (!startB.allowed && startA.allowed) startsNewlyAllowed++
     if (dispB.allowed) dispatchBefore++
     if (dispA.allowed) dispatchAfter++
 
-    const mergeB = it.merge ? evaluateMerge(it.merge, before, decisions, unlocks) : null
-    const mergeA = it.merge ? evaluateMerge(it.merge, after, decisions, unlocks) : null
+    const mergeB = it.merge ? evaluateMerge(it.merge, before, decisions, itemUnlocks) : null
+    const mergeA = it.merge ? evaluateMerge(it.merge, after, decisions, itemUnlocks) : null
     if (mergeB?.requires === "policy") mergeBefore++
     if (mergeA?.requires === "policy") {
       mergeAfter++

@@ -15,6 +15,8 @@ import {
   designs,
   designVersions,
   entryVersions,
+  experimentEvents,
+  experiments,
   goals,
   goalValues,
   mergeApprovals,
@@ -32,6 +34,7 @@ import {
 import { FOUNDER_DESIGN_OPERATIONS } from "./designs"
 import { createHqOperations } from "./index"
 import { FOUNDER_INTENT_OPERATIONS } from "./intent"
+import { FOUNDER_TUNING_OPERATIONS } from "./tuning"
 
 // The trust rule, from the outside (REST, as a person or a key) and at the handler (a caller the
 // app's own guards never saw): agent and external writes land as proposals; only a signed-in
@@ -1520,6 +1523,145 @@ describe("the trust rule (real Postgres via PGlite)", () => {
       await hq.call(agent, "POST", "/v1/autonomy/attempt-checks", { itemRef: "FAC-999999" })
       await hq.call(agent, "GET", "/v1/work-items/FAC-999999/merge-verdict")
       expect(await count()).toEqual(before)
+    })
+  })
+
+  describe("create_experiment and decide_experiment (start, keep, revert: a founder's decisions)", () => {
+    // The agent's key scope as mint-agent-key.ts mints it (the literal work-founder.test.ts pins).
+    const AGENT_SCOPE = {
+      hq_entry: ["read"],
+      hq_proposal: ["read", "create"],
+      hq_run: ["read", "create", "update"],
+      hq_spend: ["read", "record", "request"],
+    }
+    const draft = {
+      title: "Fewer attempts a day",
+      hypothesis: "A tighter daily cap loses no merged work",
+      changes: [{ path: "attempts.perDay", after: 20 }],
+      primaryMetric: "changeFailRate",
+      guardrails: [{ id: "changeFailRate" }],
+      window: { kind: "items", n: 15 },
+    }
+    const counts = async () => ({
+      experiments: (await hq.db.select().from(experiments)).length,
+      events: (await hq.db.select().from(experimentEvents)).length,
+      versions: (await hq.db.select().from(autonomyPolicies)).length,
+      audit: (await hq.db.select().from(policyAudit)).length,
+    })
+    /** One running experiment, started by the founder (the row the decisions below must not touch). */
+    const started = async (): Promise<string> => {
+      const [existing] = await hq.db.select().from(experiments)
+      if (existing) return existing.id // one live experiment holds the path: the later tests reuse it
+      const res = await hq.call({ cookie: founder.cookie }, "POST", "/v1/experiments", draft)
+      expect(res.status).toBe(200)
+      return (res.body as unknown as { experimentId: string }).experimentId
+    }
+    const calls = (id: string): [string, string, object][] => [
+      ["start", "/v1/experiments", draft],
+      ["keep", `/v1/experiments/${id}/decision`, { experimentId: id, decision: "keep" }],
+      ["revert", `/v1/experiments/${id}/decision`, { experimentId: id, decision: "revert" }],
+    ]
+
+    it("the person-only operations are exactly create_experiment and decide_experiment, each asking for hq_proposal:decide", () => {
+      expect([...FOUNDER_TUNING_OPERATIONS]).toEqual(["create_experiment", "decide_experiment"])
+      const personOnly: Record<string, readonly string[]> = PERSON_ONLY_ACTIONS
+      const ops = createHqOperations({ db: hq.db, now: hq.now }).filter((o) =>
+        FOUNDER_TUNING_OPERATIONS.includes(o.name),
+      )
+      expect(ops).toHaveLength(2)
+      for (const op of ops) {
+        expect(op.permissions).toEqual({ hq_proposal: ["decide"] })
+        expect(personOnly.hq_proposal).toContain("decide")
+      }
+    })
+
+    it("front door alone: the agent's key, plain or minted with hq_proposal:decide, is stripped on start, keep and revert (Missing permission)", async () => {
+      const id = await started()
+      const before = await counts()
+      const plain = await key(founder, AGENT_SCOPE)
+      const minted = await key(founder, {
+        ...AGENT_SCOPE,
+        hq_proposal: ["read", "create", "decide"],
+      })
+      for (const as of [plain, minted]) {
+        for (const [label, path, body] of calls(id)) {
+          const res = await hq.call(as, "POST", path, body)
+          expect(res.status, label).toBe(403)
+          expect(res.body.error.message, label).toBe("Missing permission: hq_proposal:decide")
+        }
+      }
+      expect(await counts()).toEqual(before)
+      expect((await hq.db.select().from(experiments))[0]).toMatchObject({
+        status: "running",
+        decision: null,
+      })
+    })
+
+    it("handler alone: a key, an OAuth caller and a signed-in non-founder are FORBIDDEN with every grant held, for a body only the data layer would refuse too", async () => {
+      const id = await started()
+      const before = await counts()
+      const ops = createHqOperations({ db: hq.db, now: hq.now })
+      const grants = [{ hq_proposal: ["decide", "read", "create"], hq_run: ["read", "update"] }]
+      const callers: Caller[] = [
+        {
+          organizationId: founder.orgId,
+          actor: { type: "apiKey", keyId: "k" },
+          grants,
+          via: "api-key",
+        },
+        {
+          organizationId: founder.orgId,
+          actor: { type: "user", userId: founder.userId },
+          grants,
+          via: "oauth",
+        },
+        {
+          organizationId: stranger.orgId,
+          actor: { type: "user", userId: stranger.userId },
+          grants,
+          via: "session",
+        },
+      ]
+      const inputs: [string, object][] = [
+        ["create_experiment", draft],
+        ["create_experiment", { ...draft, changes: [{ path: "tiers.tier1.paths", after: 1 }] }],
+        ["decide_experiment", { experimentId: id, decision: "keep" }],
+        ["decide_experiment", { experimentId: id, decision: "revert" }],
+      ]
+      for (const caller of callers) {
+        for (const [name, input] of inputs) {
+          const op = ops.find((o) => o.name === name)
+          if (!op) throw new Error(name)
+          await expect(
+            invoke(op, input, { caller }),
+            `${name} ${caller.via}`,
+          ).rejects.toMatchObject({
+            code: "FORBIDDEN",
+          })
+        }
+      }
+      expect(await counts()).toEqual(before)
+    })
+
+    it("a non-founder's session and a founder's write from a foreign Origin are 403 and write nothing", async () => {
+      const id = await started()
+      const before = await counts()
+      for (const [label, path, body] of calls(id)) {
+        expect((await hq.call({ cookie: stranger.cookie }, "POST", path, body)).status, label).toBe(
+          403,
+        )
+        const res = await hq.app.request(`http://localhost:3100${path}`, {
+          method: "POST",
+          headers: {
+            cookie: founder.cookie,
+            origin: "https://evil.example",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        })
+        expect(res.status, label).toBe(403)
+      }
+      expect(await counts()).toEqual(before)
     })
   })
 

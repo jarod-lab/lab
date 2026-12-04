@@ -1,6 +1,7 @@
 import type { z } from "zod"
 
 import type { GoalState } from "../../../src/intent/constants"
+import type { SdlcRange } from "../../../src/metrics/constants"
 import type { SpecFields } from "../../../src/intent/spec-body"
 import { errorFromReply, HqError } from "./errors"
 import {
@@ -49,6 +50,8 @@ import {
   questionViewSchema,
   type ReadinessView,
   readinessSchema,
+  type SdlcView,
+  sdlcViewSchema,
   refinementRequestedSchema,
   resolvedReplySchema,
   resumeReplySchema,
@@ -221,6 +224,10 @@ export interface HqClient {
   }): Promise<{ refinementId: string; status: "requested"; baseVersion: number }>
   /** Idempotent: a second call creates nothing and lists the items the first made. */
   createItemsFromSpec(specId: string): Promise<ItemsFromSpec>
+
+  // SDLC (Phase 7): a read only.
+  /** GET /v1/sdlc?range=24h|7d|30d. */
+  getSdlc(input: { range: SdlcRange }): Promise<SdlcView>
 
   // Designs (Phase 6).
   /** GET /v1/designs. */
@@ -458,6 +465,8 @@ export function createHqClient(opts: { baseUrl?: string; fetch?: typeof fetch } 
       }),
     createItemsFromSpec: (specId) =>
       get(itemsFromSpecSchema, { method: "POST", path: `/v1/specs/${part(specId)}/items` }),
+    getSdlc: ({ range }) =>
+      get(sdlcViewSchema, { method: "GET", path: "/v1/sdlc", query: { range } }),
     listDesigns: () => get(designsReplySchema, { method: "GET", path: "/v1/designs" }),
     getDesign: (designRef) =>
       get(designDetailSchema, { method: "GET", path: `/v1/designs/${part(designRef)}` }),

@@ -144,6 +144,35 @@ describe("rates on the fixture (7d)", () => {
     expect(m.value).toBe(Math.round((unitsToUsd(toUnits(4)) / 3) * 100) / 100)
     expect(m.note).toMatch(/3 attempts? (have|has) no run cost/)
   })
+  it("resolved items whose attempts all lack a run cost are no_data, not $0.00, and the note counts them", () => {
+    const { facts } = sdlcFixture()
+    // The resolved items are FAC-1, FAC-2 and FAC-6: 2 + 3 + 2 = 7 attempts in scope.
+    const attempts = facts.attempts.map((a) => ({ ...a, costUnits: null }))
+    const m = computeRateMetrics({ ...facts, attempts }, WINDOW).costPerResolved
+    expect(m).toMatchObject({ state: "no_data", value: null, estimated: false })
+    expect(m.note).toBe("7 attempts have no run cost")
+  })
+  it("no resolved items is no_data with no cost note, not '0 attempts have no run cost'", () => {
+    const m = computeRateMetrics(empty(), WINDOW).costPerResolved
+    expect(m).toMatchObject({ state: "no_data", value: null, estimated: false })
+    expect(m.note).toBe("")
+  })
+  it("a resolved item with no attempts at all is no_data with no note", () => {
+    const { facts } = sdlcFixture()
+    const m = computeRateMetrics({ ...facts, attempts: [] }, WINDOW).costPerResolved
+    expect(m).toMatchObject({ state: "no_data", value: null, estimated: false })
+    expect(m.note).toBe("")
+  })
+  it("one costed attempt among resolved items is enough for a value", () => {
+    const { facts } = sdlcFixture()
+    const attempts = facts.attempts.map((a) => ({
+      ...a,
+      costUnits: a.id === "a-1-fix" ? toUnits(2) : null,
+    }))
+    const m = computeRateMetrics({ ...facts, attempts }, WINDOW).costPerResolved
+    expect(m).toMatchObject({ state: "value", n: 3, estimated: false })
+    expect(m.value).toBe(Math.round((unitsToUsd(toUnits(2)) / 3) * 100) / 100)
+  })
   it("stillResolved24h is 100 over 3", () => {
     expect(metrics().stillResolved24h).toMatchObject({ state: "value", value: 100, n: 3 })
   })

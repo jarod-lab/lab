@@ -20,6 +20,7 @@ import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import type { FounderDecisions } from "../policy/types"
 import { EXPERIMENT_STATUSES } from "../tuning/constants"
 import { unreadable } from "./autonomy"
+import { experimentSweepOperation } from "./experiment-sweep"
 import { defineOperation, type HqDeps, requireFounder } from "./shared"
 
 /** The founder-only operations of tuning, in the plan's order. */
@@ -193,5 +194,7 @@ export function tuningOperations(
     },
   })
 
-  return [create_experiment, decide_experiment] as const
+  const run_experiment_sweep = experimentSweepOperation(deps, decisions)
+
+  return [create_experiment, decide_experiment, run_experiment_sweep] as const
 }

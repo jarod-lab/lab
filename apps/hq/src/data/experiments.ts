@@ -97,7 +97,7 @@ export async function lockExperiment(tx: Reader, experimentId: string): Promise<
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`hq.experiment:${experimentId}`}))`)
 }
 
-const lockStart = (tx: Reader) =>
+export const lockStart = (tx: Reader) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtext('hq.experiment_start'))`)
 
 // ---- the policy as a tree of leaves ------------------------------------------------------------

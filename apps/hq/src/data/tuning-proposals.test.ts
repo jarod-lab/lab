@@ -909,7 +909,7 @@ describe("runTuner, decideTuningProposal and getTuning on in-process Postgres", 
       expect((await startWith("prop-1")).policyVersion).toBe(1)
     })
 
-    it("decideTuningProposal start is the same check: a policy that moved after the pre-check cannot be started from", async () => {
+    it("a stale start through decideTuningProposal is CONFLICT", async () => {
       await seedExperimentProposal()
       await storePerItem(1)
       expect((await outcome(decide("prop-1", "start"))).code).toBe("CONFLICT")
@@ -1180,6 +1180,55 @@ describe("runTuner, decideTuningProposal and getTuning on in-process Postgres", 
 
     it("the scan is not toothless: it sees a call it forbids", () => {
       expect(/\bsavePolicy\b/.test("await savePolicy(db, {})")).toBe(true)
+    })
+  })
+
+  describe("nothing the sweep does changes autonomy upward", () => {
+    const sweep = readFileSync(
+      fileURLToPath(new URL("./experiment-sweep.ts", import.meta.url)),
+      "utf8",
+    )
+    const code = sweep.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
+
+    /** The text of every `savePolicy(...)` call, by balanced parentheses. */
+    const saveCalls = (src: string): string[] => {
+      const calls: string[] = []
+      for (const m of src.matchAll(/\bsavePolicy\(/g)) {
+        let depth = 0
+        let i = m.index + m[0].length - 1
+        const start = i
+        for (; i < src.length; i++) {
+          if (src[i] === "(") depth++
+          else if (src[i] === ")" && --depth === 0) break
+        }
+        calls.push(src.slice(start, i + 1))
+      }
+      return calls
+    }
+
+    it("it names no founder and every policy save it makes is the system form", () => {
+      expect(code).not.toMatch(/\bfounderId\b/)
+      const calls = saveCalls(code)
+      // restore and demotion: were a call renamed away, the scan would pass on nothing
+      expect(calls.length).toBe(2)
+      for (const call of calls) {
+        expect(call).toMatch(/\bactor:\s*SYSTEM\b/)
+        expect(call).toMatch(/\bsystem:\s*\{/)
+      }
+    })
+
+    it("the one autonomy write is a demotion to open_pr, and auto_merge is only ever compared", () => {
+      // every value it writes in a narrowing is open_pr
+      expect([...code.matchAll(/\bafter:\s*([^,}\s]+)/g)].map((m) => m[1])).toEqual(['"open_pr"'])
+      // auto_merge appears only as the level a class is found at, never as something saved
+      const mentions = [...code.matchAll(/(.{0,12})"auto_merge"/g)].map((m) => m[1])
+      expect(mentions.length).toBeGreaterThan(0)
+      for (const before of mentions) expect(before).toMatch(/(?:===|!==)\s*$/)
+    })
+
+    it("the scan is not toothless: it sees a founder form and an upward write", () => {
+      expect(saveCalls("await savePolicy(db, { founderId, tx })")[0]).not.toMatch(/system:/)
+      expect(/\bafter:\s*([^,}\s]+)/.exec('{ after: "auto_merge" }')?.[1]).toBe('"auto_merge"')
     })
   })
 

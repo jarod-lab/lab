@@ -21,11 +21,13 @@ import type { FounderDecisions } from "../policy/types"
 import { EXPERIMENT_STATUSES } from "../tuning/constants"
 import { unreadable } from "./autonomy"
 import { defineOperation, type HqDeps, requireFounder } from "./shared"
+import { proposalOperations } from "./tuning-proposals"
 
 /** The founder-only operations of tuning, in the plan's order. */
 export const FOUNDER_TUNING_OPERATIONS: readonly string[] = [
   "create_experiment",
   "decide_experiment",
+  "decide_tuning_proposal",
 ]
 
 const FOUNDER_ONLY =
@@ -193,5 +195,9 @@ export function tuningOperations(
     },
   })
 
-  return [create_experiment, decide_experiment] as const
+  return [
+    create_experiment,
+    decide_experiment,
+    ...proposalOperations(deps, decisions, enforcement),
+  ] as const
 }

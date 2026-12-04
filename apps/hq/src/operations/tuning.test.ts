@@ -316,12 +316,20 @@ describe("create_experiment and decide_experiment (real app on PGlite)", () => {
     const keepBody = (id: string) => ({ experimentId: id, decision: "keep" })
     const revertBody = (id: string) => ({ experimentId: id, decision: "revert" })
 
-    it("FOUNDER_TUNING_OPERATIONS names exactly the two, and both ask for hq_proposal:decide (person-only)", () => {
-      expect([...FOUNDER_TUNING_OPERATIONS]).toEqual(["create_experiment", "decide_experiment"])
+    it("FOUNDER_TUNING_OPERATIONS names exactly the three, and all ask for hq_proposal:decide (person-only)", () => {
+      expect([...FOUNDER_TUNING_OPERATIONS]).toEqual([
+        "create_experiment",
+        "decide_experiment",
+        "decide_tuning_proposal",
+      ])
       const ops = createHqOperations({ db: hq.db, now: hq.now }).filter((o) =>
         FOUNDER_TUNING_OPERATIONS.includes(o.name),
       )
-      expect(ops.map((o) => o.name).sort()).toEqual(["create_experiment", "decide_experiment"])
+      expect(ops.map((o) => o.name).sort()).toEqual([
+        "create_experiment",
+        "decide_experiment",
+        "decide_tuning_proposal",
+      ])
       for (const op of ops) {
         expect(op.permissions).toEqual({ hq_proposal: ["decide"] })
         expect(op.method).toBe("POST")

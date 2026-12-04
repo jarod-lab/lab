@@ -606,6 +606,8 @@ export type QuestionView = z.infer<typeof questionViewReply>
 export type ContractItemView = z.infer<typeof contractItemReply>
 export type AttemptRequest = z.infer<typeof attemptRequestReply>
 export type SweepResult = z.infer<typeof sweepReply>
+const runTunerReply = z.object({ created: z.number().int(), existing: z.number().int() })
+export type RunTunerResult = z.infer<typeof runTunerReply>
 
 /** What `record_signal` takes (a signal never starts work; `manual` is a founder's alone). */
 export interface RecordSignalInput {
@@ -802,6 +804,8 @@ export interface HqClient {
   askQuestion(input: AskQuestionInput): Promise<QuestionView>
   getWorkItem(input: { itemId: string }): Promise<WorkItemDetail>
   runVerificationSweep(): Promise<SweepResult>
+  /** The weekly tuner: hq adds pending proposals a founder decides. It never changes policy. */
+  runTuner(): Promise<RunTunerResult>
   /**
    * What hq knows about a repo's readiness: per check its status, source and when it was last
    * probed, and a founder's pending probe request. A repo hq does not know is no row. Only the
@@ -996,6 +1000,7 @@ export function createHqClient(options: HqClientOptions): HqClient {
       call("POST", `/v1/work-items/${enc(itemId)}/questions`, questionViewReply, body),
     getWorkItem: ({ itemId }) => call("GET", `/v1/work-items/${enc(itemId)}`, workItemDetailReply),
     runVerificationSweep: () => call("POST", "/v1/work/verification-sweep", sweepReply, {}),
+    runTuner: () => call("POST", "/v1/tuning/proposals/run", runTunerReply, {}),
     getReadiness: ({ repo } = {}) => call("GET", `/v1/readiness${query({ repo })}`, readinessReply),
     recordReadinessResults: ({ repo, results }) =>
       call("POST", "/v1/readiness/results", recordReadinessReply, { repo, results }),

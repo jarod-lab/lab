@@ -1562,13 +1562,17 @@ describe("the trust rule (real Postgres via PGlite)", () => {
       ["revert", `/v1/experiments/${id}/decision`, { experimentId: id, decision: "revert" }],
     ]
 
-    it("the person-only operations are exactly create_experiment and decide_experiment, each asking for hq_proposal:decide", () => {
-      expect([...FOUNDER_TUNING_OPERATIONS]).toEqual(["create_experiment", "decide_experiment"])
+    it("the person-only operations are exactly create_experiment, decide_experiment and decide_tuning_proposal, each asking for hq_proposal:decide", () => {
+      expect([...FOUNDER_TUNING_OPERATIONS]).toEqual([
+        "create_experiment",
+        "decide_experiment",
+        "decide_tuning_proposal",
+      ])
       const personOnly: Record<string, readonly string[]> = PERSON_ONLY_ACTIONS
       const ops = createHqOperations({ db: hq.db, now: hq.now }).filter((o) =>
         FOUNDER_TUNING_OPERATIONS.includes(o.name),
       )
-      expect(ops).toHaveLength(2)
+      expect(ops).toHaveLength(3)
       for (const op of ops) {
         expect(op.permissions).toEqual({ hq_proposal: ["decide"] })
         expect(personOnly.hq_proposal).toContain("decide")

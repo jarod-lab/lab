@@ -133,6 +133,9 @@ export const factoryStatusSchema = z.object({
   // Designs (Phase 6): how many wait for a founder (in review, not merged without acceptance).
   // Optional so an hq older than Phase 6 parses.
   designs: z.object({ waitingForYou: z.number().int() }).optional(),
+  // Tuning (Phase 7): experiments waiting for a founder plus pending promotions. Optional so an hq
+  // older than Phase 7 parses; the Approvals badge adds it in Task 16.
+  tuning: z.object({ waitingForYou: z.number().int() }).optional(),
 })
 export type FactoryStatus = z.infer<typeof factoryStatusSchema>
 

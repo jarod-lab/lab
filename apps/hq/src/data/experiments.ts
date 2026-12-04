@@ -647,7 +647,14 @@ export async function listExperimentViews(db: Database, now: Date): Promise<Expe
     const isLive = LIVE_EXPERIMENT_STATUSES.some((s) => s === exp.status)
     const baseline = exp.baseline as Partial<Baseline>
     const baselineValue = baseline.metrics?.[exp.primaryMetric]
-    const measured = isLive ? await measureExperiment(db, exp, now) : null
+    // A window with more items than the facts allow cannot be measured: that experiment reads "Not
+    // measured" (never 0) and the others still list. Anything else is a real failure.
+    const measured = isLive
+      ? await measureExperiment(db, exp, now).catch((error: unknown) => {
+          if (error instanceof AppError && error.code === "BAD_REQUEST") return null
+          throw error
+        })
+      : null
     const evaluation = measured
       ? evaluateExperiment({
           exp: {
@@ -696,9 +703,15 @@ export async function listExperimentViews(db: Database, now: Date): Promise<Expe
         .map((c) => `${c.path} ${show(c.before)} to ${show(c.after)}`)
         .join("; "),
       scopeText: exp.scopeClass ? `Only ${exp.scopeClass} items` : "Every class",
+      // A live experiment that could not be measured shows no stale numbers from an earlier look.
       progress: evaluation?.progress ??
-        stored?.progress ?? { done: 0, of: exp.windowN, pct: 0, label: "Not measured" },
-      sofar: evaluation?.sofar ?? stored?.sofar ?? "",
+        (isLive ? undefined : stored?.progress) ?? {
+          done: 0,
+          of: exp.windowN,
+          pct: 0,
+          label: "Not measured",
+        },
+      sofar: evaluation?.sofar ?? (isLive ? "" : (stored?.sofar ?? "")),
       guardrails: exp.guardrails.map((g) => {
         const cfg = configured[g.id]
         const m = measured?.metrics[g.id]

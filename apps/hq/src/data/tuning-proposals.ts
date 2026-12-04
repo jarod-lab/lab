@@ -24,6 +24,7 @@ import {
   type ExperimentDraft,
   type ExperimentView,
   listExperimentViews,
+  lockProposal,
   startExperiment,
 } from "./experiments"
 import { ladderFor } from "./ladder"
@@ -446,9 +447,6 @@ function setLeaf(config: PolicyConfig, path: string, value: unknown): boolean {
   return true
 }
 
-const lockProposal = (tx: Pick<Database, "execute">, id: string) =>
-  tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`hq.tuning_proposal:${id}`}))`)
-
 type ProposalRow = typeof tuningProposals.$inferSelect
 
 function assertPending(p: ProposalRow): void {
@@ -531,9 +529,9 @@ export async function decideTuningProposal(
   }
 
   if (decision === "start") {
-    // `startExperiment` opens its own transaction and takes the experiment-start lock, then the
-    // policy lock: nothing here may hold either while it runs, so the proposal is read and checked
-    // first and linked after. A second start of the same proposal meets the first one's held path.
+    // A fast answer from an unlocked read. The check that counts is `startExperiment`'s, under the
+    // proposal lock and against the policy read under it; it also accepts the proposal in its own
+    // commit. Nothing here holds a lock or a transaction while it runs.
     const [p] = await db.select().from(tuningProposals).where(eq(tuningProposals.id, proposalId))
     if (!p) throw new AppError("NOT_FOUND", "There is no such proposal")
     assertPending(p)
@@ -548,15 +546,6 @@ export async function decideTuningProposal(
       decisions,
       enforcement,
     })
-    await db
-      .update(tuningProposals)
-      .set({
-        status: "accepted",
-        experimentId: started.experimentId,
-        decidedBy: founderId,
-        decidedAt: now,
-      })
-      .where(and(eq(tuningProposals.id, p.id), eq(tuningProposals.status, "pending")))
     return {
       status: "accepted",
       experimentId: started.experimentId,

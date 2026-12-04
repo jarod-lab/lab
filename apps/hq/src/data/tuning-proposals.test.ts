@@ -24,6 +24,7 @@ import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import type { FounderDecisions, PolicyConfig } from "../policy/types"
 import { TUNER_RATIONALE_MODE } from "../tuning/constants"
 import { createHqTestDb } from "../testing"
+import { startExperiment } from "./experiments"
 import { buildEnforcement, listPolicyChanges } from "./policy"
 import {
   decideTuningProposal,
@@ -247,6 +248,7 @@ describe("runTuner, decideTuningProposal and getTuning on in-process Postgres", 
         level: "open_pr",
         blockedBy: "founder_decision",
         eligible: false,
+        progress: { have: 20, need: 20 },
       })
     })
 
@@ -581,20 +583,30 @@ describe("runTuner, decideTuningProposal and getTuning on in-process Postgres", 
       expect((await proposals())[0]?.status).toBe("declined")
     })
 
-    it("a stored row that is not one leaf, one level up, of a ladder class is refused before any save", async () => {
+    it("a forged row (its before equals the live value) is exactly BAD_REQUEST and saves nothing", async () => {
+      // the stored policy is the defaults: every autonomy level reads observe, tier1 paths read []
       const bad: Record<string, unknown>[] = [
         {
           changes: [
-            { path: "autonomy.github_issue", before: "open_pr", after: "auto_merge" },
+            { path: "autonomy.github_issue", before: "observe", after: "open_pr" },
             { path: "attempts.perDay", before: 40, after: 60 },
           ],
         },
         { changes: [{ path: "tiers.tier1.paths", before: [], after: ["x"] }], signalClass: null },
         { changes: [{ path: "autonomy.github_issue", before: "observe", after: "auto_merge" }] },
-        { changes: [{ path: "autonomy.github_issue", before: "open_pr", after: "observe" }] },
+        { changes: [{ path: "autonomy.github_issue", before: "observe", after: "observe" }] },
         {
           changes: [{ path: "autonomy.manual", before: "observe", after: "open_pr" }],
           signalClass: "github_issue",
+        },
+        {
+          // a ladder class and one level up, but the row says it is another class's
+          changes: [{ path: "autonomy.github_issue", before: "observe", after: "open_pr" }],
+          signalClass: "ci_failure",
+        },
+        {
+          changes: [{ path: "autonomy.github_issue", before: "observe", after: "open_pr" }],
+          signalClass: null,
         },
       ]
       for (const [i, over] of bad.entries()) {
@@ -619,9 +631,10 @@ describe("runTuner, decideTuningProposal and getTuning on in-process Postgres", 
       const before = await counts()
       for (let i = 0; i < bad.length; i += 1) {
         const r = await outcome(decide(`bad-${i}`, "promote", { decisions: ALLOWING }))
-        expect(r.code, `bad-${i}`).toMatch(/BAD_REQUEST|CONFLICT/)
+        expect(r.code, `bad-${i}`).toBe("BAD_REQUEST")
       }
       expect(await counts()).toEqual(before)
+      expect((await proposals()).every((p) => p.status === "pending")).toBe(true)
     })
 
     it("promote on an experiment proposal, and start on a promotion, are BAD_REQUEST", async () => {
@@ -761,6 +774,150 @@ describe("runTuner, decideTuningProposal and getTuning on in-process Postgres", 
     })
   })
 
+  describe("startExperiment with a proposalId: the proposal is checked and accepted in the start's own transaction", () => {
+    const seedExperimentProposal = (over: Partial<typeof tuningProposals.$inferInsert> = {}) =>
+      db()
+        .insert(tuningProposals)
+        .values({
+          id: "prop-1",
+          kind: "experiment",
+          status: "pending",
+          source: "tuner",
+          title: "Allow 2 attempts per item instead of 3",
+          evidence: "0 of 12 approved items needed a third attempt",
+          risk: "Narrowing",
+          changes: [{ path: "attempts.perItem", before: 3, after: 2 }],
+          dedupeKey: `k-${crypto.randomUUID()}`,
+          createdAt: NOW,
+          ...over,
+        })
+    const draftOf = (after = 2, path = "attempts.perItem") => ({
+      ...defaultDraftOf({
+        title: "Allow 2 attempts per item instead of 3",
+        evidence: "0 of 12 approved items needed a third attempt",
+        changes: [{ path, before: 3, after }],
+      }),
+    })
+    const startWith = (proposalId: string, draft = draftOf()) =>
+      startExperiment(db(), {
+        founderId: FOUNDER,
+        draft,
+        proposalId,
+        now: NOW,
+        decisions: FOUNDER_DECISIONS,
+        enforcement,
+      })
+    const storePerItem = (n: number) =>
+      db()
+        .insert(autonomyPolicies)
+        .values({
+          version: 1,
+          config: {
+            ...structuredClone(DEFAULT_POLICY),
+            attempts: { ...DEFAULT_POLICY.attempts, perItem: n },
+          },
+          createdAt: NOW,
+          createdBy: FOUNDER,
+          note: null,
+        })
+
+    it("a proposal whose stored before is not the live policy value is CONFLICT: no experiment, no version, the proposal stays pending", async () => {
+      // 3 to 2 was approved; a founder has since saved perItem 1, so 'after 2' would now widen
+      await seedExperimentProposal()
+      await storePerItem(1)
+      const before = await counts()
+      expect(await outcome(startWith("prop-1"))).toEqual({
+        code: "CONFLICT",
+        message: "The policy changed since this was proposed",
+      })
+      expect(await counts()).toEqual(before)
+      expect((await proposals())[0]).toMatchObject({
+        status: "pending",
+        experimentId: null,
+        decidedBy: null,
+      })
+    })
+
+    it("a declined or an accepted proposal is CONFLICT, an unknown one NOT_FOUND, a promotion BAD_REQUEST, and nothing is written", async () => {
+      await seedExperimentProposal({ id: "declined", status: "declined" })
+      await seedExperimentProposal({ id: "accepted", status: "accepted" })
+      await seedExperimentProposal({
+        id: "promo",
+        kind: "promotion",
+        source: "earned_autonomy",
+        signalClass: "github_issue",
+        changes: [{ path: "autonomy.github_issue", before: "observe", after: "open_pr" }],
+      })
+      const before = await counts()
+      expect((await outcome(startWith("declined"))).code).toBe("CONFLICT")
+      expect((await outcome(startWith("accepted"))).code).toBe("CONFLICT")
+      expect((await outcome(startWith("nope"))).code).toBe("NOT_FOUND")
+      expect((await outcome(startWith("promo"))).code).toBe("BAD_REQUEST")
+      expect(await counts()).toEqual(before)
+    })
+
+    it("a draft that is not the proposal's change (another value, another path, a second path) is BAD_REQUEST and writes nothing", async () => {
+      await seedExperimentProposal()
+      const before = await counts()
+      for (const draft of [
+        draftOf(1),
+        draftOf(2, "attempts.perDay"),
+        {
+          ...draftOf(),
+          changes: [
+            { path: "attempts.perItem", after: 2 },
+            { path: "attempts.perDay", after: 60 },
+          ],
+        },
+      ]) {
+        expect((await outcome(startWith("prop-1", draft))).code).toBe("BAD_REQUEST")
+      }
+      expect(await counts()).toEqual(before)
+      expect((await proposals())[0]?.status).toBe("pending")
+    })
+
+    it("a start that matches is accepted with experiment_id, decided_by and decided_at in the same commit", async () => {
+      await seedExperimentProposal()
+      const out = await startWith("prop-1")
+      expect((await proposals())[0]).toMatchObject({
+        status: "accepted",
+        experimentId: out.experimentId,
+        decidedBy: FOUNDER,
+        decidedAt: NOW,
+      })
+      const [exp] = await db().select().from(experiments)
+      expect(exp).toMatchObject({ proposalId: "prop-1", changes: [{ before: 3, after: 2 }] })
+    })
+
+    it("the proposal's acceptance and the experiment commit together: a failure after both leaves the proposal pending", async () => {
+      await seedExperimentProposal()
+      await db().execute(sql`
+        create function hq.t11_refuse_event() returns trigger language plpgsql as
+        $$ begin raise exception 'refused by the test'; end $$`)
+      await db().execute(
+        sql`create trigger t11_refuse_event before insert on hq.experiment_events for each row execute function hq.t11_refuse_event()`,
+      )
+      try {
+        await expect(startWith("prop-1")).rejects.toThrow()
+      } finally {
+        await db().execute(sql`drop trigger t11_refuse_event on hq.experiment_events`)
+        await db().execute(sql`drop function hq.t11_refuse_event()`)
+      }
+      expect(await counts()).toEqual({ versions: 0, experiments: 0, audit: 0 })
+      expect((await proposals())[0]).toMatchObject({ status: "pending", experimentId: null })
+      // nothing is stuck: the same start works afterwards
+      expect((await startWith("prop-1")).policyVersion).toBe(1)
+    })
+
+    it("decideTuningProposal start is the same check: a policy that moved after the pre-check cannot be started from", async () => {
+      await seedExperimentProposal()
+      await storePerItem(1)
+      expect((await outcome(decide("prop-1", "start"))).code).toBe("CONFLICT")
+      expect(await db().$count(experiments)).toBe(0)
+      expect((await proposals())[0]?.status).toBe("pending")
+    })
+  })
+
   describe("getTuning and the waiting count", () => {
     it("lists experiments, pending proposals, the ladder, guardrails, the 20 newest policy changes with experiment links, and experimentPaths", async () => {
       const { startExperiment } = await import("./experiments")
@@ -864,6 +1021,11 @@ describe("runTuner, decideTuningProposal and getTuning on in-process Postgres", 
           baseVersion: 0,
           appliedVersion: 1,
           baseline: {},
+          // an earlier look stored progress; a live view that cannot measure must not show it
+          result: {
+            progress: { done: 9, of: 15, pct: 60, label: "9 of 15 items" },
+            sofar: "9 of 15 items concluded",
+          },
           startedBy: FOUNDER,
           startedAt: ago(1),
           createdAt: ago(1),
@@ -895,6 +1057,7 @@ describe("runTuner, decideTuningProposal and getTuning on in-process Postgres", 
         pct: 0,
         label: "Not measured",
       })
+      expect(view.experiments[0]?.sofar).toBe("")
       expect(view.experiments[0]?.guardrails.map((g) => g.state)).toEqual(["no_data"])
       expect(view.ladder).toHaveLength(4)
     }, 60_000)

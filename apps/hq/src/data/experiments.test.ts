@@ -5,7 +5,13 @@ import { AppError } from "@lab/errors"
 import { desc, eq, sql } from "drizzle-orm"
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 
-import { autonomyPolicies, experimentEvents, experiments, policyAudit } from "../db/schema"
+import {
+  autonomyPolicies,
+  experimentEvents,
+  experiments,
+  policyAudit,
+  tuningProposals,
+} from "../db/schema"
 import { computeMetricValues } from "../metrics/compute"
 import { sdlcFixture } from "../metrics/fixture"
 import { DEFAULT_POLICY } from "../policy/defaults"
@@ -60,7 +66,7 @@ describe("experiments on in-process Postgres", () => {
   beforeEach(async () => {
     // The append-only triggers spare TRUNCATE.
     await db().execute(
-      sql`truncate table "hq"."experiment_events", "hq"."experiments", "hq"."policy_audit", "hq"."autonomy_policies", "hq"."work_items" restart identity cascade`,
+      sql`truncate table "hq"."experiment_events", "hq"."experiments", "hq"."tuning_proposals", "hq"."policy_audit", "hq"."autonomy_policies", "hq"."work_items" restart identity cascade`,
     )
   })
 
@@ -495,7 +501,21 @@ describe("experiments on in-process Postgres", () => {
       expect(edge.number).toBe(1)
     })
 
-    it("the proposal id is stored as given, and the direction follows the metric", async () => {
+    it("a pending proposal of the draft's own change is linked and accepted, and the direction follows the metric", async () => {
+      await db()
+        .insert(tuningProposals)
+        .values({
+          id: "prop-1",
+          kind: "experiment",
+          status: "pending",
+          source: "tuner",
+          title: "Fewer attempts a day",
+          evidence: "e",
+          risk: "r",
+          changes: [{ path: "attempts.perDay", before: 40, after: 20 }],
+          dedupeKey: "k",
+          createdAt: T0,
+        })
       const out = await start({ primaryMetric: "stillResolved24h" }, { proposalId: "prop-1" })
       expect(await row(out.experimentId)).toMatchObject({
         proposalId: "prop-1",

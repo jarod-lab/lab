@@ -16,9 +16,9 @@
 // not used here.
 import type { Database } from "@lab/db"
 import { AppError } from "@lab/errors"
-import { desc, eq, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, sql } from "drizzle-orm"
 
-import { experimentEvents, experiments } from "../db/schema"
+import { experimentEvents, experiments, tuningProposals } from "../db/schema"
 import { computeMetricValues } from "../metrics/compute"
 import {
   GUARDRAIL_MIN_SAMPLE,
@@ -95,6 +95,52 @@ const bad = (message: string, hint?: string) => new AppError("BAD_REQUEST", mess
 /** The lock a decision on one experiment (and the sweep over it) takes, before the policy lock. */
 export async function lockExperiment(tx: Reader, experimentId: string): Promise<void> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`hq.experiment:${experimentId}`}))`)
+}
+
+/**
+ * The lock a decision on one tuning proposal takes (a start, a promotion or a decline). Lock order,
+ * always: `hq.experiment_start` or `hq.experiment:<id>`, then this, then the policy lock.
+ */
+export async function lockProposal(tx: Reader, proposalId: string): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`hq.tuning_proposal:${proposalId}`}))`,
+  )
+}
+
+const STALE_PROPOSAL = "The policy changed since this was proposed"
+
+/**
+ * A start that carries out a tuning proposal is checked HERE, under the proposal lock and against
+ * the policy read under it: the proposal exists, is a pending experiment proposal, every stored
+ * `before` is still the policy's value (else an approved "3 to 2" would run as "1 to 2", a
+ * widening), and the draft changes exactly the proposal's paths to its values.
+ */
+async function checkProposal(
+  tx: Reader,
+  proposalId: string,
+  policy: PolicyConfig,
+  changes: { path: string; after: unknown }[],
+) {
+  const [p] = await tx.select().from(tuningProposals).where(eq(tuningProposals.id, proposalId))
+  if (!p) throw new AppError("NOT_FOUND", "There is no such proposal")
+  if (p.status !== "pending") {
+    throw new AppError("CONFLICT", `This proposal is already ${p.status}`)
+  }
+  if (p.kind !== "experiment") {
+    throw bad("Only an experiment proposal is started: a promotion is promoted")
+  }
+  for (const c of p.changes) {
+    if (!valuesEqual(readLeaf(policy, c.path), c.before)) {
+      throw new AppError("CONFLICT", STALE_PROPOSAL, {
+        hint: "Decline it: the tuner proposes again from the current policy when its rules still hold.",
+      })
+    }
+  }
+  const same =
+    changes.length === p.changes.length &&
+    changes.every((d) => p.changes.some((c) => c.path === d.path && valuesEqual(c.after, d.after)))
+  if (!same) throw bad("The experiment does not carry out that proposal")
+  return p
 }
 
 const lockStart = (tx: Reader) =>
@@ -293,7 +339,12 @@ export async function startExperiment(
   try {
     return await db.transaction(async (tx) => {
       await lockStart(tx)
+      // The proposal lock comes after the start lock and before the policy lock `savePolicy` takes.
+      if (input.proposalId !== undefined) await lockProposal(tx, input.proposalId)
       const stored = await readPolicy(tx) // PolicyUnreadable: the caller says so, nothing is written
+      if (input.proposalId !== undefined) {
+        await checkProposal(tx, input.proposalId, stored.policy, draft.changes)
+      }
 
       const live = await tx
         .select({ id: experiments.id, changes: experiments.changes, number: experiments.number })
@@ -402,6 +453,15 @@ export async function startExperiment(
         if (!valuesEqual(await policyValueAt(tx, saved.version, c.path), c.after)) {
           throw new AppError("INTERNAL", `${c.path} was not saved as the experiment says`)
         }
+      }
+      // The proposal is accepted in the same commit as the policy version and the experiment row.
+      if (input.proposalId !== undefined) {
+        await tx
+          .update(tuningProposals)
+          .set({ status: "accepted", experimentId, decidedBy: founderId, decidedAt: now })
+          .where(
+            and(eq(tuningProposals.id, input.proposalId), eq(tuningProposals.status, "pending")),
+          )
       }
       await tx.insert(experimentEvents).values({
         id: crypto.randomUUID(),

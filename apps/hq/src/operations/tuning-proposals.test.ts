@@ -203,7 +203,7 @@ describe("run_tuner, decide_tuning_proposal and get_tuning (real app on PGlite)"
       expect((await get({ cookie: "" }, "/v1/tuning")).status).toBe(401)
     })
 
-    it("a founder starting from an experiment proposal and promoting within the ceiling both save as the founder", async () => {
+    it("a founder promoting within the shipped ceiling saves the one leaf as the founder", async () => {
       await detections()
       await post(agentKey, "/v1/tuning/proposals/run", {})
       const [row] = await hq.db.select().from(tuningProposals)
@@ -356,6 +356,97 @@ describe("run_tuner, decide_tuning_proposal and get_tuning (real app on PGlite)"
       expect(res.status).toBe(409)
       expect(res.body.error.message).toBe("The policy changed since this was proposed")
       expect((await hq.db.select().from(tuningProposals))[0]?.status).toBe("pending")
+    })
+
+    it("a stale start is 409 through decide_tuning_proposal and through create_experiment's proposalId, writing nothing", async () => {
+      await hq.db.insert(tuningProposals).values({
+        id: "p-stale",
+        kind: "experiment",
+        status: "pending",
+        source: "tuner",
+        title: "Allow 2 attempts per item instead of 3",
+        evidence: "0 of 12 approved items needed a third attempt",
+        risk: "Narrowing",
+        changes: [{ path: "attempts.perItem", before: 3, after: 2 }],
+        dedupeKey: "tuner:attempts.perItem:3-2",
+        createdAt: NOW,
+      })
+      // a founder has since saved perItem 1: starting 'to 2' would widen
+      await hq.db.insert(autonomyPolicies).values({
+        version: 1,
+        config: {
+          ...structuredClone(DEFAULT_POLICY),
+          attempts: { ...DEFAULT_POLICY.attempts, perItem: 1 },
+        },
+        createdAt: NOW,
+        createdBy: founder.userId,
+        note: "tighter",
+      })
+      const before = await counts()
+      const viaDecide = await decide(founderCred, "p-stale", "start")
+      expect(viaDecide.status).toBe(409)
+      expect(viaDecide.body.error.message).toBe("The policy changed since this was proposed")
+      const viaCreate = await post(founderCred, "/v1/experiments", {
+        title: "Allow 2 attempts per item instead of 3",
+        hypothesis: "h",
+        changes: [{ path: "attempts.perItem", after: 2 }],
+        primaryMetric: "attemptsPerFix",
+        guardrails: [{ id: "changeFailRate" }],
+        window: { kind: "days", n: 7 },
+        proposalId: "p-stale",
+      })
+      expect(viaCreate.status).toBe(409)
+      expect(viaCreate.body.error.message).toBe("The policy changed since this was proposed")
+      expect(await counts()).toEqual(before)
+      expect((await hq.db.select().from(tuningProposals))[0]?.status).toBe("pending")
+    })
+
+    it("create_experiment with an unknown, a promotion-kind or a declined proposalId is refused and writes nothing", async () => {
+      await hq.db.insert(tuningProposals).values([
+        {
+          id: "p-promo",
+          kind: "promotion",
+          status: "pending",
+          source: "earned_autonomy",
+          title: "t",
+          evidence: "e",
+          risk: "r",
+          changes: [{ path: "autonomy.github_issue", before: "observe", after: "open_pr" }],
+          signalClass: "github_issue",
+          dedupeKey: "k1",
+          createdAt: NOW,
+        },
+        {
+          id: "p-declined",
+          kind: "experiment",
+          status: "declined",
+          source: "tuner",
+          title: "t",
+          evidence: "e",
+          risk: "r",
+          changes: [{ path: "attempts.perDay", before: 40, after: 20 }],
+          dedupeKey: "k2",
+          createdAt: NOW,
+        },
+      ])
+      const before = await counts()
+      const draft = {
+        title: "Fewer attempts a day",
+        hypothesis: "h",
+        changes: [{ path: "attempts.perDay", after: 20 }],
+        primaryMetric: "changeFailRate",
+        guardrails: [{ id: "changeFailRate" }],
+        window: { kind: "items", n: 15 },
+      }
+      for (const [proposalId, status] of [
+        ["nope", 404],
+        ["p-promo", 400],
+        ["p-declined", 409],
+      ] as const) {
+        const res = await post(founderCred, "/v1/experiments", { ...draft, proposalId })
+        expect(res.status, proposalId).toBe(status)
+      }
+      expect(await counts()).toEqual(before)
     })
 
     it("inputs: a decision outside start, promote, decline, a 301-character note and an unknown proposal are 400, 400 and 404", async () => {

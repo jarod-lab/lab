@@ -23,6 +23,7 @@ import type { FounderDecisions } from "../policy/types"
 import { EXPERIMENT_STATUSES } from "../tuning/constants"
 import type { ReplayRow } from "../tuning/replay"
 import { unreadable } from "./autonomy"
+import { experimentSweepOperation } from "./experiment-sweep"
 import { defineOperation, type HqDeps, isoDate, requireFounder } from "./shared"
 import { UNTRUSTED as READ_UNTRUSTED } from "./work-read"
 
@@ -321,5 +322,7 @@ export function tuningOperations(
     },
   })
 
-  return [create_experiment, decide_experiment, replay_policy_change] as const
+  const run_experiment_sweep = experimentSweepOperation(deps, decisions)
+
+  return [create_experiment, decide_experiment, replay_policy_change, run_experiment_sweep] as const
 }

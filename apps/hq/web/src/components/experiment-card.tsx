@@ -1,6 +1,7 @@
 import { Button } from "@lab/ui/components/ui/button"
 import { useId } from "react"
 
+import { LIVE_EXPERIMENT_STATUSES } from "../../../src/tuning/constants"
 import type { ExperimentView } from "../api/schemas"
 import { ConfirmInline } from "./confirm-inline"
 
@@ -53,8 +54,7 @@ export function ExperimentCard({
   pending?: boolean
 }) {
   const titleId = useId()
-  const live =
-    e.status === "running" || e.status === "awaiting_founder" || e.status === "revert_failed"
+  const live = LIVE_EXPERIMENT_STATUSES.some((s) => s === e.status)
   const measured = e.progress.label !== "Not measured"
   return (
     <article

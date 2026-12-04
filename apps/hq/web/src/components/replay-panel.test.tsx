@@ -50,9 +50,9 @@ function report(over: Partial<ReplayReport> = {}): ReplayReport {
 }
 
 describe("ReplayPanel", () => {
-  it("the replay panel prints 'would have', the counts, the first rows as text and the cannotReplay list; an <img onerror> title renders as text (counts and rows)", () => {
-    const view = render(<ReplayPanel report={report()} />)
-    const text = view.container.textContent ?? ""
+  it("the replay panel prints 'would have', the counts, the first rows as text and the cannotReplay list; an <img onerror> title renders as text", () => {
+    const first = render(<ReplayPanel report={report()} />)
+    const text = first.container.textContent ?? ""
     expect(text).toContain("would have")
     expect(text).toContain("2 of 12 starts would have been refused")
     expect(text).toContain("12 items")
@@ -63,28 +63,23 @@ describe("ReplayPanel", () => {
     expect(text).toContain("FAC-1")
     expect(text).toContain("Crash on login")
     expect(text).toContain("Showing 1 of 60")
-  })
-
-  it("lists what it cannot replay", () => {
-    const view = render(<ReplayPanel report={report()} />)
-    const list = view.getByRole("list", { name: "What replay cannot show" })
+    const list = first.getByRole("list", { name: "What replay cannot show" })
     expect(Array.from(list.querySelectorAll("li")).map((l) => l.textContent)).toEqual([
       "Prompts and models",
       "Notifications",
     ])
-  })
+    first.unmount()
 
-  it("renders an <img onerror> title as text, never as an element or a link", () => {
     const title = '<img src=x onerror="alert(1)">'
-    const view = render(
+    const hostile = render(
       <ReplayPanel report={report({ rows: [{ ...report().rows[0]!, title }] })} />,
     )
-    expect(view.container.querySelector("img")).toBeNull()
-    expect(view.container.querySelector("a")).toBeNull()
-    expect(view.getByText(title)).toBeTruthy()
+    expect(hostile.container.querySelector("img")).toBeNull()
+    expect(hostile.container.querySelector("a")).toBeNull()
+    expect(hostile.getByText(title)).toBeTruthy()
   })
 
-  it("promotion blocked by a founder decision is disabled with 'Waiting for a founder decision'; a promotion card on a ladder row with enforced false says 'Recorded: applies when the founders decide autonomous starts'; the replay panel shows 'Blocked by <message>' from report.blocked", () => {
+  it("shows 'Blocked by <message>' from report.blocked, with each violation", () => {
     const blocked = {
       message: "autonomy.github_issue: above the founders' ceiling",
       violations: [

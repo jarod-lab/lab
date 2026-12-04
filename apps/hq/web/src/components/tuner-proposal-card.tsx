@@ -116,7 +116,12 @@ export function TunerProposalCard({
           Replay on past incidents
         </Button>
         {p.kind === "experiment" && replay.state === "done" ? (
-          widens ? (
+          replay.report.blocked ? (
+            // The replay says hq would refuse this change: there is nothing to start.
+            <Button type="button" className="min-h-touch px-4" disabled>
+              Start experiment
+            </Button>
+          ) : widens ? (
             <ConfirmInline
               label="Start experiment"
               confirmLabel="Start the widening trial"

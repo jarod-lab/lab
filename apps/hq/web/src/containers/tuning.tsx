@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
+import { useState } from "react"
 
 import { HqError } from "../api/errors"
 import { hqKeys, invalidateAfterTuningMutation } from "../api/query-keys"
@@ -37,6 +38,9 @@ export function Tuning() {
   // The reads come again inside each write (`invalidateAfterTuningMutation`), so the lock itself
   // has nothing to refresh.
   const { pending, errors, notice, write } = useOneWrite({ queryClient, invalidate: [] })
+  // The lock keeps an error until its own key is sent again, so the screen shows only the one of
+  // the write the founder pressed last: an older refusal never sits beside a newer result.
+  const [lastKey, setLastKey] = useState<string | null>(null)
 
   if (view.data === undefined) {
     return (
@@ -53,6 +57,7 @@ export function Tuning() {
 
   /** One write: the answer's line, and the reads again whatever hq said. */
   const send = (key: string, call: () => Promise<string>) => {
+    setLastKey(key)
     return write(key, async () => {
       try {
         return await call()
@@ -62,12 +67,23 @@ export function Tuning() {
     })
   }
 
-  const error = Object.values(errors)[0] ?? null
+  const error = lastKey === null ? null : (errors[lastKey] ?? null)
 
   return (
     <TuningPage
       view={view.data}
       policy={(policy.data?.policy as PolicyConfigView | undefined) ?? null}
+      policyError={policy.isError ? asHqError(policy.error) : null}
+      onRetryPolicy={() => void policy.refetch()}
+      onFreshPolicy={async () => {
+        // The classification of a change (widening or not) depends on the policy as it is now.
+        const fresh = await queryClient.fetchQuery({
+          queryKey: hqKeys.autonomyPolicy(),
+          queryFn: () => client.getAutonomyPolicy(),
+          staleTime: 0,
+        })
+        return fresh.policy as PolicyConfigView
+      }}
       pending={pending}
       error={error}
       notice={notice}

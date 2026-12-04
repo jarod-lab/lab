@@ -1,6 +1,9 @@
 import { Button } from "@lab/ui/components/ui/button"
 import { useRef, useState } from "react"
 
+import { LIVE_EXPERIMENT_STATUSES } from "../../../src/tuning/constants"
+import type { HqError } from "../api/errors"
+
 import type {
   ExperimentDraftInput,
   ExperimentView,
@@ -16,13 +19,18 @@ import { NewExperimentForm } from "../components/new-experiment-form"
 import { PageHeader } from "../components/page-header"
 import { type ExperimentByVersion, PolicyChangeLog } from "../components/policy-change-log"
 import { Section } from "../components/section"
-import { EmptyState } from "../components/states"
+import { EmptyState, ErrorBlock } from "../components/states"
 import { TunerProposalCard } from "../components/tuner-proposal-card"
 
 export interface TuningPageProps {
   view: TuningView
   /** The saved policy the form starts from; `null` while it loads. */
   policy: PolicyConfigView | null
+  /** The policy read failed: the form says so, with a retry, instead of waiting for it. */
+  policyError?: HqError | null
+  onRetryPolicy?(): void
+  /** The policy as it is now (a read), asked again when a draft is sent; unset, `policy` is used. */
+  onFreshPolicy?(): Promise<PolicyConfigView>
   /** One POST; resolves `true` when the experiment was created. */
   onCreate(input: ExperimentDraftInput): Promise<boolean | undefined | void>
   onDecideExperiment(experimentId: string, decision: "keep" | "revert"): Promise<unknown> | void
@@ -42,7 +50,7 @@ export interface TuningPageProps {
   notice?: string | null
 }
 
-const LIVE: ExperimentView["status"][] = ["running", "awaiting_founder", "revert_failed"]
+const isLive = (e: ExperimentView) => LIVE_EXPERIMENT_STATUSES.some((s) => s === e.status)
 
 /** What the change log says of the experiment a version belongs to. */
 function resultOf(status: string, experiment: ExperimentView | undefined): string {
@@ -74,6 +82,9 @@ function resultOf(status: string, experiment: ExperimentView | undefined): strin
 export function TuningPage({
   view,
   policy,
+  policyError = null,
+  onRetryPolicy,
+  onFreshPolicy,
   onCreate,
   onDecideExperiment,
   onDecideProposal,
@@ -105,8 +116,8 @@ export function TuningPage({
   }
   const busy = pending !== null
 
-  const live = view.experiments.filter((e) => LIVE.includes(e.status))
-  const finished = view.experiments.filter((e) => !LIVE.includes(e.status))
+  const live = view.experiments.filter(isLive)
+  const finished = view.experiments.filter((e) => !isLive(e))
 
   const experimentByVersion: ExperimentByVersion = {}
   for (const entry of view.changeLog) {
@@ -172,8 +183,11 @@ export function TuningPage({
             onCreate={onCreate}
             onReplay={(changes) => onReplay(changes)}
             onValidate={onValidate}
+            onFreshPolicy={onFreshPolicy}
             onCreated={() => setFormOpen(false)}
           />
+        ) : policyError ? (
+          <ErrorBlock error={policyError} onRetry={onRetryPolicy} />
         ) : (
           <EmptyState title="Loading the policy" description="The form opens once it is read." />
         )

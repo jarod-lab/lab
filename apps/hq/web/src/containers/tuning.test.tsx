@@ -96,26 +96,88 @@ describe("the Tuning container", () => {
     await app.findByRole("heading", { level: 2, name: "Running experiments" })
   })
 
-  it("hq's 503 refusal says so and offers no controls", async () => {
-    const hq = createFakeHq(tuningWorldFixture())
-    answer(hq, () => jsonReply(503, { error: "service unavailable" }))
+  it("hq's 503 refusal goes through the gate: its panel, no tuning read, no controls", async () => {
+    const hq = createFakeHq({ caller: "refused" })
     const app = await renderApp({ path: "/app/tuning", hq })
-    expect((await app.findByRole("alert")).textContent).toContain("hq refused to start")
+    expect(await app.findByText("hq refused to start")).toBeTruthy()
     expect(app.queryByRole("button", { name: "New experiment" })).toBeNull()
+    expect(reads(hq, "/v1/tuning")).toEqual([])
+    await expectNoA11yViolations(app.container.innerHTML)
   })
 
-  it("a non-founder (403) sees the explanation, not the controls", async () => {
-    const hq = createFakeHq(tuningWorldFixture())
-    answer(hq, () =>
-      jsonReply(403, {
-        error: { code: "FORBIDDEN", message: "This brain is for the organization's founders" },
-      }),
-    )
+  it("a non-founder gets the gate's explanation, no tuning read and no controls", async () => {
+    const hq = createFakeHq({ caller: "non-founder" })
     const app = await renderApp({ path: "/app/tuning", hq })
-    expect((await app.findByRole("alert")).textContent).toContain("Founders only")
+    expect(await app.findByText(/Founders only/)).toBeTruthy()
     expect(app.queryByRole("button", { name: "Decline" })).toBeNull()
     expect(app.queryByRole("button", { name: "New experiment" })).toBeNull()
+    expect(reads(hq, "/v1/tuning")).toEqual([])
     expect(writes(hq)).toEqual([])
+    await expectNoA11yViolations(app.container.innerHTML)
+  })
+
+  it("only the latest write's error is shown: a failed Decline, then a CONFLICT on Create", async () => {
+    const hq = createFakeHq(tuningWorldFixture())
+    const app = await tuning(hq)
+    const title = "Allow 2 attempts per item instead of 3"
+    hq.state.nextError = {
+      status: 409,
+      body: { error: { code: "CONFLICT", message: "The proposal was declined elsewhere" } },
+    }
+    await app.user.click(within(proposalCard(app, title)).getByRole("button", { name: "Decline" }))
+    expect((await app.findByRole("alert")).textContent).toContain("declined elsewhere")
+    await app.user.click(app.getByRole("button", { name: "New experiment" }))
+    await app.user.type(app.getByLabelText("Title"), "Fewer a day again")
+    await app.user.type(app.getByLabelText("Hypothesis"), "Ten a day")
+    await app.user.selectOptions(app.getByLabelText("Setting"), "attempts.perDay")
+    await app.user.clear(app.getByLabelText("New value"))
+    await app.user.type(app.getByLabelText("New value"), "10")
+    await app.user.click(app.getByLabelText("Change failure rate"))
+    await app.user.click(app.getByRole("button", { name: "Create experiment" }))
+    await app.findByText(/attempts\.perDay.*(held|already|running)/i)
+    expect(document.body.textContent).not.toContain("declined elsewhere")
+  })
+
+  it("a refusal 'already decided' does not sit beside the success of the next write", async () => {
+    const hq = createFakeHq(tuningWorldFixture())
+    const app = await tuning(hq)
+    const title = "Allow 2 attempts per item instead of 3"
+    hq.state.nextError = {
+      status: 409,
+      body: { error: { code: "CONFLICT", message: "Already decided" } },
+    }
+    await app.user.click(within(proposalCard(app, title)).getByRole("button", { name: "Decline" }))
+    expect((await app.findByRole("alert")).textContent).toContain("Already decided")
+    await app.user.click(app.getByRole("button", { name: "Revert" }))
+    await app.findByText(/Experiment #1 reverted/)
+    expect(app.queryByText(/Already decided/)).toBeNull()
+  })
+
+  it("a failed policy read says so with a Retry, and the screen stays", async () => {
+    const hq = createFakeHq(tuningWorldFixture())
+    const real = hq.fetch
+    let fails = true
+    hq.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      fails && urlOf(input) === "/v1/autonomy/policy"
+        ? Promise.resolve(jsonReply(400, { error: { code: "BAD_REQUEST", message: "no policy" } }))
+        : real(input, init)) as typeof fetch
+    const app = await tuning(hq)
+    await app.user.click(app.getByRole("button", { name: "New experiment" }))
+    const form = await app.findByText("Request not accepted")
+    expect(app.queryByText("Loading the policy")).toBeNull()
+    fails = false
+    await app.user.click(
+      within(form.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Retry" }),
+    )
+    await app.findByRole("form", { name: "New experiment" })
+  })
+
+  it("has no a11y violations while loading and on a failed read", async () => {
+    const hq = createFakeHq(tuningWorldFixture())
+    answer(hq, () => jsonReply(400, { error: { code: "BAD_REQUEST", message: "nope" } }))
+    const app = await renderApp({ path: "/app/tuning", hq })
+    await app.findByRole("alert")
+    await expectNoA11yViolations(app.container.innerHTML)
   })
 
   it("a founder who lost the role mid-session gets hq's refusal and the card stays", async () => {

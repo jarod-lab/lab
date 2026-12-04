@@ -77,12 +77,16 @@ describe("NewExperimentForm", () => {
     const options = Array.from(select.options).map((o) => o.value)
     expect(options).toEqual(["", "attempts.perItem", "attempts.perDay"])
     expect(options).not.toContain("attempts.turnLimit")
-    // a path outside the list, forced into the select, is refused with the reason
+    // a path outside the list, forced into the select (a stray option, as a tampered page has),
+    // is refused with the reason: it is not "no value" that is wrong, it is the setting
+    select.add(new Option("attempts.turnLimit", "attempts.turnLimit"))
     fireEvent.change(select, { target: { value: "attempts.turnLimit" } })
+    await user.type(view.getByLabelText("New value"), "30")
     await user.click(view.getByRole("button", { name: "Create experiment" }))
     expect(view.getByRole("alert").textContent).toContain(
       "Choose a setting an experiment may change.",
     )
+    expect(view.getByRole("alert").textContent).not.toContain("Give the new value.")
     expect(props.onValidate).not.toHaveBeenCalled()
     expect(props.onCreate).not.toHaveBeenCalled()
     view.unmount()
@@ -215,7 +219,7 @@ describe("NewExperimentForm", () => {
       confirm.click()
     })
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1))
-    await new Promise((r) => setTimeout(r, 20))
+    await act(async () => {})
     expect(onCreate).toHaveBeenCalledTimes(1)
     expect(props.onValidate).toHaveBeenCalledTimes(1)
     view.unmount()
@@ -252,6 +256,53 @@ describe("NewExperimentForm", () => {
     await waitFor(() => expect(onReplay).toHaveBeenCalledTimes(1))
     view.rerender(<NewExperimentForm {...props} replayRequest={1} />)
     expect(onReplay).toHaveBeenCalledTimes(1)
+  })
+
+  it("a replay request with no setting chosen opens quietly: no alert, nothing replayed", () => {
+    const onReplay = vi.fn(() => Promise.resolve(report))
+    const view = render(
+      <NewExperimentForm
+        onCreate={vi.fn()}
+        onReplay={onReplay}
+        onValidate={vi.fn()}
+        policy={autonomyPolicyFixture().policy}
+        experimentPaths={PATHS}
+        replayRequest={1}
+      />,
+    )
+    expect(view.queryByRole("alert")).toBeNull()
+    expect(onReplay).not.toHaveBeenCalled()
+  })
+
+  it("the policy is read again when the draft is sent: a change that widens against it asks first", async () => {
+    // cached perDay is 40, so 30 narrows; hq now says 20, so 30 widens
+    const stale = autonomyPolicyFixture().policy
+    const now = { ...stale, attempts: { ...stale.attempts, perDay: 20 } }
+    const onFreshPolicy = vi.fn(() => Promise.resolve(now))
+    const { view, user, props, fill } = setup({ onFreshPolicy })
+    await fill({ value: "30" })
+    // judged on the cached policy it is a narrowing: a plain button, no question
+    expect(view.queryByText(WIDENING)).toBeNull()
+    await user.click(view.getByRole("button", { name: "Create experiment" }))
+    expect(onFreshPolicy).toHaveBeenCalledTimes(1)
+    expect(props.onCreate).not.toHaveBeenCalled()
+    expect(props.onValidate).not.toHaveBeenCalled()
+    // and now the confirmation is what the form offers, against the policy as it is
+    await user.click(view.getByRole("button", { name: "Create experiment" }))
+    expect(view.getByText(WIDENING)).toBeTruthy()
+    await user.click(view.getByRole("button", { name: "Create widening experiment" }))
+    await waitFor(() => expect(props.onCreate).toHaveBeenCalledTimes(1))
+    const validated = vi.mocked(props.onValidate).mock.calls[0]?.[0] as typeof stale
+    expect(validated.attempts.perDay).toBe(30)
+  })
+
+  it("says so, and sends nothing, when the policy cannot be read at send time", async () => {
+    const onFreshPolicy = vi.fn(() => Promise.reject(new Error("offline")))
+    const { view, user, props, fill } = setup({ onFreshPolicy })
+    await fill()
+    await user.click(view.getByRole("button", { name: "Create experiment" }))
+    expect((await view.findByRole("alert")).textContent).toContain("Could not read the policy")
+    expect(props.onCreate).not.toHaveBeenCalled()
   })
 
   it("with no setting an experiment may change, says so and disables Create", () => {

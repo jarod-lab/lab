@@ -72,7 +72,7 @@ describe("TunerProposalCard", () => {
     expect(props.onStart).toHaveBeenCalledTimes(1)
   })
 
-  it("Start on a widening tuner proposal shows the same ConfirmInline and the POST goes out once after confirming", async () => {
+  it("Start on a widening proposal asks twice and sends after confirming", async () => {
     const p = proposalViewFixture({
       changes: [{ path: "attempts.perDay", before: 40, after: 50 }],
     })
@@ -83,6 +83,19 @@ describe("TunerProposalCard", () => {
     expect(view.getByText(WIDENING)).toBeTruthy()
     await user.click(view.getByRole("button", { name: "Start the widening trial" }))
     expect(props.onStart).toHaveBeenCalledTimes(1)
+  })
+
+  it("a replay that hq says is blocked offers Start disabled, with the blocked message", async () => {
+    const blocked = { message: "above the founders' ceiling", violations: [] }
+    const { view, user, props } = setup({
+      onReplay: vi.fn(() => Promise.resolve({ ...report, blocked })),
+    })
+    await user.click(view.getByRole("button", { name: "Replay on past incidents" }))
+    expect(await view.findByText("Blocked by above the founders' ceiling")).toBeTruthy()
+    const start = view.getByRole("button", { name: "Start experiment" }) as HTMLButtonElement
+    expect(start.disabled).toBe(true)
+    await user.click(start)
+    expect(props.onStart).not.toHaveBeenCalled()
   })
 
   it("a failing replay says so and offers no Start", async () => {
@@ -97,7 +110,7 @@ describe("TunerProposalCard", () => {
     expect(view.queryByRole("button", { name: "Start experiment" })).toBeNull()
   })
 
-  it("Decline is one POST and the card leaves on success, returns on error (one call from the card)", async () => {
+  it("Decline is one click and one call", async () => {
     const { view, user, props } = setup()
     await user.click(view.getByRole("button", { name: "Decline" }))
     expect(props.onDecline).toHaveBeenCalledTimes(1)
@@ -115,7 +128,7 @@ describe("TunerProposalCard", () => {
     expect(props.onPromote).toHaveBeenCalledTimes(1)
   })
 
-  it("promotion blocked by a founder decision is disabled with 'Waiting for a founder decision'", () => {
+  it("a promotion blocked by a founder decision is disabled and says so", () => {
     const row = {
       ...ladderOf("github_issue")!,
       blockedBy: "founder_decision" as const,
@@ -128,7 +141,7 @@ describe("TunerProposalCard", () => {
     expect(view.getByText("Waiting for a founder decision")).toBeTruthy()
   })
 
-  it("a promotion card on a ladder row with enforced false says 'Recorded: applies when the founders decide autonomous starts'", () => {
+  it("a promotion on a ladder row with enforced false says it is only recorded", () => {
     const { view } = setup({
       p: promotionProposalFixture(),
       ladder: { ...ladderOf("github_issue")!, enforced: false },

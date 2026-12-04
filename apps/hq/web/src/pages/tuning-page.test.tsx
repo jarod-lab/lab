@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { act, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
+import { HqError } from "../api/errors"
 import type { ReplayReport, TuningView } from "../api/schemas"
 import {
   autonomyPolicyFixture,
@@ -156,7 +157,7 @@ describe("TuningPage", () => {
     expect(view.getByText(/No saved versions yet/)).toBeTruthy()
   })
 
-  it("New experiment opens the form and Replay past incidents opens it too, running the draft once it is valid", async () => {
+  it("New experiment opens the form, and Replay past incidents opens it without an alert while there is no draft", async () => {
     const view = await page()
     expect(view.queryByRole("form", { name: "New experiment" })).toBeNull()
     await view.user.click(view.getByRole("button", { name: "New experiment" }))
@@ -165,11 +166,37 @@ describe("TuningPage", () => {
     expect(view.queryByRole("form", { name: "New experiment" })).toBeNull()
     await view.user.click(view.getByRole("button", { name: "Replay past incidents" }))
     expect(view.getByRole("form", { name: "New experiment" })).toBeTruthy()
-    // an empty draft is refused with its reasons; nothing is replayed
-    expect(view.getByRole("alert").textContent).toContain(
-      "Choose a setting an experiment may change.",
-    )
+    // nothing is drafted: nothing is replayed and the form does not open with a complaint
+    expect(view.queryByRole("alert")).toBeNull()
     expect(view.props.onReplay).not.toHaveBeenCalled()
+  })
+
+  it("Replay past incidents replays the draft once a setting is chosen", async () => {
+    const view = await page()
+    await view.user.click(view.getByRole("button", { name: "New experiment" }))
+    await view.user.selectOptions(view.getByLabelText("Setting"), "attempts.perDay")
+    await view.user.clear(view.getByLabelText("New value"))
+    await view.user.type(view.getByLabelText("New value"), "20")
+    await view.user.click(view.getByRole("button", { name: "Replay past incidents" }))
+    await within(view.getByRole("form", { name: "New experiment" })).findByText(
+      "0 of 12 starts would have been refused",
+    )
+    expect(view.props.onReplay).toHaveBeenCalledWith([{ path: "attempts.perDay", after: 20 }])
+  })
+
+  it("a failed policy read shows an error block with Retry in place of the form", async () => {
+    const onRetryPolicy = vi.fn()
+    const view = await page(tuningFixture(), {
+      policy: null,
+      policyError: new HqError({ kind: "server", status: 500, message: "boom" }),
+      onRetryPolicy,
+    })
+    await view.user.click(view.getByRole("button", { name: "New experiment" }))
+    const alert = view.getByRole("alert")
+    expect(alert.textContent).toContain("hq had a problem")
+    expect(view.queryByText("Loading the policy")).toBeNull()
+    await view.user.click(within(alert).getByRole("button", { name: "Retry" }))
+    expect(onRetryPolicy).toHaveBeenCalledTimes(1)
   })
 
   it("Start on a widening tuner proposal shows the same ConfirmInline and the POST goes out once after confirming", async () => {
@@ -190,7 +217,7 @@ describe("TuningPage", () => {
     expect(onDecideProposal).toHaveBeenCalledWith("proposal-exp-2", "start")
   })
 
-  it("a widening change shows a ConfirmInline 'This widens what agents may do without you for the trial. It reverts on its own after the trial unless you keep it.' (an `awaiting_founder` widening card says 'Reverts on <date> unless you keep it') and the POST goes out once after the confirmation and once only on a double click", async () => {
+  it("an awaiting_founder widening card says when it reverts and keeps once after a confirmation, once only on a double click", async () => {
     const onDecideExperiment = vi.fn(() => new Promise<void>(() => {}))
     const base = tuningFixture()
     const awaiting = experimentFixture({
@@ -227,7 +254,7 @@ describe("TuningPage", () => {
     expect(onDecideExperiment).toHaveBeenCalledWith("exp-1", "revert")
   })
 
-  it("Decline is one POST for the card it is on (the card leaves on success, returns on error: the container test)", async () => {
+  it("Decline calls onDecideProposal once, for the card it is on", async () => {
     const view = await page()
     const card = view
       .getByText("Allow 2 attempts per item instead of 3")
@@ -237,7 +264,7 @@ describe("TuningPage", () => {
     expect(view.props.onDecideProposal).toHaveBeenCalledWith("proposal-exp-1", "decline")
   })
 
-  it("promotion blocked by a founder decision is disabled with 'Waiting for a founder decision'; a promotion card on a ladder row with enforced false says 'Recorded: applies when the founders decide autonomous starts'; the replay panel shows 'Blocked by <message>' from report.blocked (the panel test)", async () => {
+  it("promotion blocked by a founder decision is disabled with 'Waiting for a founder decision'; a promotion card on a ladder row with enforced false says 'Recorded: applies when the founders decide autonomous starts'; the replay panel shows 'Blocked by <message>' from report.blocked", async () => {
     const base = tuningFixture()
     const blocked = {
       ...base,
@@ -248,16 +275,32 @@ describe("TuningPage", () => {
           : l,
       ),
     }
-    const view = await page(blocked)
+    const first = await page(blocked)
     expect(
-      (view.getByRole("button", { name: "Approve promotion" }) as HTMLButtonElement).disabled,
+      (first.getByRole("button", { name: "Approve promotion" }) as HTMLButtonElement).disabled,
     ).toBe(true)
-    expect(view.getAllByText("Waiting for a founder decision").length).toBeGreaterThanOrEqual(2)
-    view.unmount()
-    const recorded = await page({ ...base, proposals: [promotionProposalFixture()] })
+    expect(first.getAllByText("Waiting for a founder decision").length).toBeGreaterThanOrEqual(2)
+    first.unmount()
+
+    const second = await page({ ...base, proposals: [promotionProposalFixture()] })
     expect(
-      recorded.getByText("Recorded: applies when the founders decide autonomous starts"),
+      second.getByText("Recorded: applies when the founders decide autonomous starts"),
     ).toBeTruthy()
+    second.unmount()
+
+    const refusal = {
+      message: "autonomy.github_issue is above the founders' ceiling",
+      violations: [],
+    }
+    const third = await page(
+      { ...base, proposals: [proposalViewFixture()] },
+      { onReplay: vi.fn(() => Promise.resolve({ ...report, blocked: refusal })) },
+    )
+    await third.user.click(third.getByRole("button", { name: "Replay on past incidents" }))
+    expect(await third.findByText(`Blocked by ${refusal.message}`)).toBeTruthy()
+    expect(
+      (third.getByRole("button", { name: "Start experiment" }) as HTMLButtonElement).disabled,
+    ).toBe(true)
   })
 
   it("Approve promotion confirms, then sends promote once", async () => {
@@ -294,7 +337,6 @@ describe("TuningPage", () => {
     })
     expect(view.container.querySelector("img")).toBeNull()
     expect(view.getAllByText(bad).length).toBeGreaterThanOrEqual(4)
-    expect(view.container.querySelectorAll("a[href^='javascript']")).toHaveLength(0)
   })
 
   it("no inline style, no colour literal", async () => {

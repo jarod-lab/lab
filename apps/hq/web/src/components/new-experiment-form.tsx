@@ -74,6 +74,7 @@ export function NewExperimentForm({
   onReplay,
   onValidate,
   onCreated,
+  onFreshPolicy,
   replayRequest,
 }: {
   /** The saved policy: where the draft starts and what the check is made against. */
@@ -86,6 +87,11 @@ export function NewExperimentForm({
   /** hq's own check of a whole policy (a read). */
   onValidate(policy: PolicyConfigView): Promise<{ ok: boolean; violations: ViolationView[] }>
   onCreated?(): void
+  /**
+   * The policy as it is now (a read), asked when a draft is sent: whether a change widens depends on
+   * the value it replaces, and the one this form was given may be old. Unset, `policy` is used.
+   */
+  onFreshPolicy?(): Promise<PolicyConfigView>
   /** Each increase asks for a replay of the draft (the page's Replay past incidents). */
   replayRequest?: number
 }) {
@@ -104,23 +110,33 @@ export function NewExperimentForm({
   // Decided synchronously: a second click of the same tick is dropped, never answered.
   const sending = useRef(false)
   const replaying = useRef(false)
+  // The policy as of the last send: what the confirmation is judged against once it is known.
+  const [fresh, setFresh] = useState<PolicyConfigView | null>(null)
 
-  const current = path === "" ? undefined : readLeaf(policy, path)
+  const current = path === "" ? undefined : readLeaf(fresh ?? policy, path)
   const known = experimentPaths.includes(path)
-  const parsed = known ? parseValue(valueText, current) : null
+  const parsed = known ? parseValue(valueText, readLeaf(fresh ?? policy, path)) : null
   const after = parsed && "value" in parsed ? parsed.value : undefined
-  const widens =
-    after !== undefined && after !== current && isWidening([{ path, before: current, after }])
+
+  /** Whether the typed change widens what agents may do, against `basis`. */
+  const widensOn = (basis: PolicyConfigView): boolean =>
+    after !== undefined &&
+    after !== readLeaf(basis, path) &&
+    isWidening([{ path, before: readLeaf(basis, path), after }])
+  const widens = widensOn(fresh ?? policy)
 
   /** Why the setting and its value cannot be tried, in words. */
-  function changeProblems(): string[] {
+  function changeProblems(basis: PolicyConfigView = fresh ?? policy): string[] {
     if (!known) return ["Choose a setting an experiment may change."]
-    if (parsed && "problem" in parsed) return [parsed.problem]
-    if (after === current) return [`${path} is already ${show(current)}.`]
+    const typed = parseValue(valueText, readLeaf(basis, path))
+    if ("problem" in typed) return [typed.problem]
+    if (typed.value === readLeaf(basis, path)) {
+      return [`${path} is already ${show(readLeaf(basis, path))}.`]
+    }
     return []
   }
 
-  function problems(): string[] {
+  function problems(basis: PolicyConfigView): string[] {
     const found: string[] = []
     const cleanTitle = title.trim()
     if (cleanTitle === "") found.push("Give the experiment a title.")
@@ -134,7 +150,7 @@ export function NewExperimentForm({
         `The hypothesis is at most ${HYPOTHESIS_MAX} characters (it is ${cleanHypothesis.length}).`,
       )
     }
-    found.push(...changeProblems())
+    found.push(...changeProblems(basis))
     if (guards.length === 0) found.push("Choose at least one guardrail.")
     const size = Number(windowSize.trim())
     if (windowSize.trim() === "" || !Number.isInteger(size) || size < 1) {
@@ -145,17 +161,33 @@ export function NewExperimentForm({
     return found
   }
 
-  async function submit() {
+  async function submit(confirmed: boolean) {
     if (sending.current) return
     sending.current = true
     setBusy(true)
     try {
-      const found = problems()
-      if (found.length > 0) return setReasons(found)
+      const early = problems(fresh ?? policy)
+      if (early.length > 0) return setReasons(early)
       setReasons([])
+      // The policy as it is now, before anything is judged against it.
+      let basis = policy
+      if (onFreshPolicy) {
+        try {
+          basis = await onFreshPolicy()
+        } catch {
+          return setReasons(["Could not read the policy from hq. Nothing was sent."])
+        }
+        setFresh(basis)
+      }
+      const found = problems(basis)
+      if (found.length > 0) return setReasons(found)
+      if (widensOn(basis) && !confirmed) {
+        // Not a widening when it was typed (or when the form was opened): ask first.
+        return setReasons(["The policy as it is now makes this change widen what agents may do."])
+      }
       let verdict: { ok: boolean; violations: ViolationView[] }
       try {
-        verdict = await onValidate(withLeaf(policy, path, after))
+        verdict = await onValidate(withLeaf(basis, path, after))
       } catch {
         return setReasons(["Could not check the policy with hq. Nothing was sent."])
       }
@@ -204,12 +236,13 @@ export function NewExperimentForm({
   useEffect(() => {
     if (replayRequest === undefined || replayRequest === seen.current) return
     seen.current = replayRequest
-    if (replayRequest > 0) runReplay()
+    // Only a draft can be replayed: with no setting chosen the form just opens.
+    if (replayRequest > 0 && known) runReplay()
   }, [replayRequest])
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
-    void submit()
+    void submit(false)
   }
   const disabled = busy || experimentPaths.length === 0
 
@@ -361,7 +394,7 @@ export function NewExperimentForm({
             label="Create experiment"
             confirmLabel="Create widening experiment"
             pending={busy}
-            onConfirm={() => void submit()}
+            onConfirm={() => void submit(true)}
           >
             {WIDENING_NOTE}
           </ConfirmInline>

@@ -144,6 +144,26 @@ describe("create_experiment and decide_experiment (real app on PGlite)", () => {
     })
   })
 
+  describe("decide_experiment on an unreadable stored policy", () => {
+    it("a revert answers the INTERNAL hint, and the experiment is untouched", async () => {
+      const created = await create(founderCred)
+      expect(created.status).toBe(200)
+      const id = (created.body as unknown as { experimentId: string }).experimentId
+      await hq.db.insert(autonomyPolicies).values({
+        version: 99,
+        config: { nonsense: true } as never,
+        createdAt: hq.now(),
+        createdBy: "x",
+        note: null,
+      })
+      const res = await decide(founderCred, id, { experimentId: id, decision: "revert" })
+      expect(res.status).toBe(500)
+      expect(res.body.error.message).toContain("version 99")
+      const [row] = await hq.db.select().from(experiments)
+      expect(row).toMatchObject({ status: "running", decision: null })
+    })
+  })
+
   describe("input caps", () => {
     it("a 120-character title and a 500-character hypothesis are accepted", async () => {
       const res = await create(
@@ -219,6 +239,21 @@ describe("create_experiment and decide_experiment (real app on PGlite)", () => {
       expect(res.status).toBe(400)
       expect(res.body.error.message).toContain("nothing enforces this setting")
       expect((await counts()).versions).toBe(0)
+    })
+
+    it("get_autonomy_policy and create_experiment agree on whether autonomy is enforced: both read the registry's one answer", async () => {
+      const policy = await hq.call(founderCred, "GET", "/v1/autonomy/policy")
+      expect(policy.status).toBe(200)
+      const enforced = (policy.body as unknown as Json).enforcement.autonomy as string
+      expect(enforced).toBe("recorded")
+      const res = await create(
+        founderCred,
+        draft({ changes: [{ path: "autonomy.ci_failure", after: "open_pr" }] }),
+      )
+      // recorded in one answer, "nothing enforces this setting" in the other: never one of each
+      expect(res.status).toBe(400)
+      expect(res.body.error.message).toContain("nothing enforces this setting")
+      expect(await counts()).toEqual({ experiments: 0, events: 0, versions: 0, audit: 0 })
     })
 
     it("a path no experiment may change (tiers, flags, guardrails, notifications) is 400 and saves nothing", async () => {

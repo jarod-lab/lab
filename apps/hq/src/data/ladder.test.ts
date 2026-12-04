@@ -268,6 +268,20 @@ describe("ladderFor on in-process Postgres", () => {
     expect((await entry("github_issue", ALLOWING))?.level).toBe("auto_merge")
   })
 
+  it("an item with two merge events and two pull requests counts once, from its first merge and its merged request", async () => {
+    const item = await merged(10, "done", 701)
+    const alone = await ladderFor(db(), { now: NOW, decisions: FOUNDER_DECISIONS })
+    // a second merge (a revert and a re-land) and a second, newer, still-open request
+    await event(item.id, new Date(ago(5).getTime()), {
+      to: "deploy",
+      reason: "pull_request_merged",
+      actor: "agent",
+    })
+    await seedPullRequest(db(), item.id, { number: 702, state: "open", mergedAt: null })
+    // the extra merge event and the extra open request change nothing the ladder counts
+    expect(await ladderFor(db(), { now: NOW, decisions: FOUNDER_DECISIONS })).toEqual(alone)
+  })
+
   it("an unreadable stored policy is not read as the defaults", async () => {
     await db()
       .insert(autonomyPolicies)

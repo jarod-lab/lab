@@ -213,6 +213,46 @@ describe("experiments on in-process Postgres", () => {
       expect((await start()).policyVersion).toBe(1)
     })
 
+    it("a started event that fails AFTER the policy was saved rolls the saved version back: no new version, no policy_saved row, no experiment row", async () => {
+      // The experiment row is inserted before savePolicy and the event after it, so a trigger on the
+      // events table fails only once the version is written: this is what proves `tx` is passed.
+      await db().execute(sql`
+        create function hq.t9_refuse_event() returns trigger language plpgsql as
+        $$ begin raise exception 'refused by the test'; end $$`)
+      await db().execute(
+        sql`create trigger t9_refuse_event before insert on hq.experiment_events for each row execute function hq.t9_refuse_event()`,
+      )
+      try {
+        await expect(start()).rejects.toThrow()
+      } finally {
+        await db().execute(sql`drop trigger t9_refuse_event on hq.experiment_events`)
+        await db().execute(sql`drop function hq.t9_refuse_event()`)
+      }
+      expect(await versions()).toBe(0)
+      expect(await auditRows("policy_saved")).toEqual([])
+      expect(await db().$count(experiments)).toBe(0)
+      expect(await db().$count(experimentEvents)).toBe(0)
+      expect((await start()).policyVersion).toBe(1)
+    })
+
+    it("a saved version that does not hold what the row says (a trigger rewrote it) is INTERNAL and rolls back", async () => {
+      await db().execute(sql`
+        create function hq.t9_rewrite_policy() returns trigger language plpgsql as
+        $$ begin new.config := jsonb_set(new.config, '{attempts,perDay}', '7'); return new; end $$`)
+      await db().execute(
+        sql`create trigger t9_rewrite_policy before insert on hq.autonomy_policies for each row execute function hq.t9_rewrite_policy()`,
+      )
+      try {
+        await expect(start()).rejects.toMatchObject({ code: "INTERNAL" })
+      } finally {
+        await db().execute(sql`drop trigger t9_rewrite_policy on hq.autonomy_policies`)
+        await db().execute(sql`drop function hq.t9_rewrite_policy()`)
+      }
+      expect(await versions()).toBe(0)
+      expect(await db().$count(experiments)).toBe(0)
+      expect(await auditRows("policy_saved")).toEqual([])
+    })
+
     it("a widening experiment (attempts.perDay 40 to 60) is accepted as widening true", async () => {
       const out = await start({ changes: [{ path: "attempts.perDay", after: 60 }] })
       expect(out.widening).toBe(true)
@@ -563,6 +603,17 @@ describe("experiments on in-process Postgres", () => {
       })
       await decide(experimentId, "revert")
       expect(await currentValue((p) => [p.attempts.perDay, p.attempts.perItem])).toEqual([40, 3])
+    })
+
+    it("a founder revert writes every path back to its before, over a value a founder saved after the experiment started (pinned: no supersede check here)", async () => {
+      const { experimentId } = await start()
+      await founderSave((p) => {
+        p.attempts.perDay = 30 // a founder's own later save of the experiment's path
+      })
+      expect(await currentValue((p) => p.attempts.perDay)).toBe(30)
+      expect(await decide(experimentId, "revert")).toEqual({ status: "reverted" })
+      expect(await currentValue((p) => p.attempts.perDay)).toBe(40)
+      expect(await row(experimentId)).toMatchObject({ status: "reverted", decidedBy: FOUNDER })
     })
 
     it("a revert when every path is already back at its before saves nothing and still ends the experiment", async () => {

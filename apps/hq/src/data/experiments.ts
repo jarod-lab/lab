@@ -38,7 +38,6 @@ import {
 import type { FounderDecisions, PolicyConfig } from "../policy/types"
 import { valuesEqual } from "../policy/widening"
 import {
-  EXPERIMENT_DECISIONS,
   LADDER_CLASSES,
   LIVE_EXPERIMENT_STATUSES,
   MAX_OPEN_EXPERIMENTS,
@@ -320,7 +319,6 @@ export async function startExperiment(
         after: c.after,
       }))
       for (const c of changes) {
-        if (c.before === undefined) throw bad(`${c.path} is not in the stored policy`)
         if (valuesEqual(c.before, c.after)) {
           throw bad(
             `${c.path} is already ${show(c.before)}: every path of an experiment must change`,
@@ -381,9 +379,9 @@ export async function startExperiment(
 
       // The founder's own save, in this transaction: a refusal throws PolicyRefused before any write.
       const next = structuredClone(stored.policy)
-      for (const c of changes) {
-        if (!writeLeaf(next, c.path, c.after)) throw bad(`${c.path} is not in the stored policy`)
-      }
+      // Every candidate path is a required leaf of a readable policy; the read-back below is the one
+      // check that what was saved is what the row says.
+      for (const c of changes) writeLeaf(next, c.path, c.after)
       const saved = await savePolicy(db, {
         baseVersion,
         policy: next,
@@ -394,6 +392,9 @@ export async function startExperiment(
         tx,
       })
       // What the row says is what the policy now holds (a later restore checks exactly this).
+      // The version check cannot fail while the policy lock holds: savePolicy reads the same newest
+      // version under it and throws STALE first when baseVersion is not that version. It stays as the
+      // guard that the number stored in the row is the number the policy was saved at.
       if (saved.version !== appliedVersion) {
         throw new AppError("INTERNAL", "The experiment's policy version is not the one expected")
       }
@@ -531,7 +532,6 @@ async function finish(
     detail: Record<string, unknown> | null
   },
 ): Promise<void> {
-  if (!EXPERIMENT_DECISIONS.includes(o.decision)) throw new Error("unknown decision")
   await tx
     .update(experiments)
     .set({

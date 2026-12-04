@@ -159,7 +159,9 @@ export function tuningOperations(
     description:
       "`keep` only from an experiment waiting for a founder (the config is already live: no new " +
       "policy version). `revert` from a running, waiting or revert-failed one saves each path " +
-      "back to its `before` as the founder, judged like any founder save; if the policy refuses " +
+      "back to its `before` as the founder, judged like any founder save, even when a founder " +
+      "changed that setting after the experiment started (the revert writes the `before` over it; " +
+      "the schedule, unlike a founder, leaves a founder's later value alone); if the policy refuses " +
       "it, the answer is BAD_REQUEST with the policy's message and the experiment is unchanged " +
       "(edit the setting on the Runner screen). " +
       FOUNDER_ONLY +

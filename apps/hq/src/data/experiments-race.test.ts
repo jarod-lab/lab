@@ -93,7 +93,14 @@ describe.skipIf(!REAL)(
       ) as number
       return v
     }
-    /** A change of `path` that is valid whatever an earlier run left there. */
+    /**
+     * A change of `path` that validatePolicy accepts whatever an earlier run left there. The bounds
+     * (policy/constants.ts) are perItem 1-10, perDay 1-200, turnLimit 1-200, timeoutMinutes 1-120 and
+     * headroomReservePercent 0-90. A value above 3 steps down by 1 (`after`) or 2 (`other`), so it
+     * never goes under 2; a value of 3 or less steps up by 1 or 2, so it never goes over 5. Every
+     * round therefore stays inside every bound, and `after` and `other` always differ from the
+     * current value and from each other.
+     */
     const changeOf = async (path: (typeof PATHS)[number]) => {
       const cur = valueAt(path, (await readPolicy(admin)).policy)
       const down = cur > 3
@@ -148,19 +155,21 @@ describe.skipIf(!REAL)(
       }
     })
 
-    it("five starts on five different paths never leave more than three live, and the others are CONFLICT", async () => {
-      await endEverything()
-      const before = await newestVersion()
-      const changes = await Promise.all(PATHS.map((p) => changeOf(p)))
-      const results = await Promise.all(
-        PATHS.map((p, i) => settle(startOn(i, p, changes[i] as never))),
-      )
-      const won = results.filter((r) => r.ok)
-      expect(won).toHaveLength(MAX_OPEN_EXPERIMENTS)
-      for (const r of results) if (!r.ok) expect(codeOf(r)).toBe("CONFLICT")
-      expect(await live()).toBe(MAX_OPEN_EXPERIMENTS)
-      // every winner saved exactly one version and the versions stay consecutive
-      expect(await newestVersion()).toBe(before + MAX_OPEN_EXPERIMENTS)
+    it("five starts on five different paths never leave more than three live, and the others are CONFLICT (several rounds)", async () => {
+      for (let round = 0; round < 5; round += 1) {
+        await endEverything() // each round starts with no live experiment
+        const before = await newestVersion()
+        const changes = await Promise.all(PATHS.map((p) => changeOf(p)))
+        const results = await Promise.all(
+          PATHS.map((p, i) => settle(startOn(i, p, changes[i] as never))),
+        )
+        const won = results.filter((r) => r.ok)
+        expect(won, `round ${round}`).toHaveLength(MAX_OPEN_EXPERIMENTS)
+        for (const r of results) if (!r.ok) expect(codeOf(r), `round ${round}`).toBe("CONFLICT")
+        expect(await live(), `round ${round}`).toBe(MAX_OPEN_EXPERIMENTS)
+        // every winner saved exactly one version and the versions stay consecutive
+        expect(await newestVersion(), `round ${round}`).toBe(before + MAX_OPEN_EXPERIMENTS)
+      }
     })
 
     it("a keep racing a revert on one awaiting experiment leaves one terminal status and never both", async () => {

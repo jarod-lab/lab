@@ -26,7 +26,12 @@ import { autonomyRoutes, isAutonomyPath } from "./fake-autonomy"
 import { designRoutes, designsWaitingOf, isUnroutedDesignPath } from "./fake-designs"
 import type { SdlcRange } from "../../../src/metrics/constants"
 import { isSdlcRange, sdlcStrict } from "./fake-sdlc"
-import { isUnroutedTuningPath, tuningRoutes, tuningWaitingOf } from "./fake-tuning"
+import {
+  enforcementViewOf,
+  isUnroutedTuningPath,
+  tuningRoutes,
+  tuningWaitingOf,
+} from "./fake-tuning"
 import type { ReplayItem } from "../../../src/tuning/replay"
 import { intentCountsOf, intentRoutes, isUnroutedIntentPath } from "./fake-intent"
 import { isWorkPath, workCountsOf, workRoutes } from "./fake-work"
@@ -483,6 +488,14 @@ export function createFakeHq(initial: Partial<FakeHqState> = {}): FakeHq {
   intentApi.strict(false)
   const designsApi = designRoutes({ state, json, appError, fail, clock, sync })
   designsApi.strict(false)
+  if (!initial.tuning) {
+    const { experimentPaths, enforced } = enforcementViewOf(state)
+    state.tuning = {
+      ...state.tuning,
+      experimentPaths,
+      ladder: state.tuning.ladder.map((row) => ({ ...row, enforced })),
+    }
+  }
   const tuningApi = tuningRoutes({
     state,
     json,

@@ -648,14 +648,16 @@ export const sdlcViewSchema = z.object({
 // ---- Tuning (Phase 7) ----------------------------------------------------------------------------
 // The web's mirror of operations/tuning.ts and operations/tuning-proposals.ts (those files import the
 // database, so the browser cannot). The vocabularies come from the same constant modules hq's schemas
-// use, never retyped; the two that live only in db/schema (a proposal's kind and source) are pinned
-// to it by web-contract.test.ts. The contract rows parse hq's replies and the fake's with these.
+// use, never retyped; the ones that live only in db/schema (a proposal's kind and source, an
+// experiment's window kind, a proposal's decided statuses) are pinned to it by web-contract.test.ts. The contract rows parse hq's replies and the fake's with these.
 
 export const PROPOSAL_KINDS = ["experiment", "promotion"] as const
 export const PROPOSAL_SOURCES = ["tuner", "earned_autonomy"] as const
 export const GUARDRAIL_STATES = ["within", "watch", "breached", "no_data"] as const
 export const EXPERIMENT_TONES = ["ok", "attention", "bad"] as const
 export const WINDOW_KINDS = ["items", "days"] as const
+/** What a decision leaves a proposal as: the stored statuses but `pending`. */
+export const PROPOSAL_DECIDED_STATUSES = ["accepted", "declined"] as const
 
 export const experimentViewSchema = z.object({
   id: z.string(),
@@ -759,7 +761,7 @@ export const createdExperimentSchema = z.object({
 export type CreatedExperiment = z.infer<typeof createdExperimentSchema>
 export const experimentDecisionReplySchema = z.object({ status: z.enum(EXPERIMENT_STATUSES) })
 export const proposalDecisionReplySchema = z.object({
-  status: z.enum(["accepted", "declined"]),
+  status: z.enum(PROPOSAL_DECIDED_STATUSES),
   experimentId: z.string().optional(),
   policyVersion: z.number().int().optional(),
 })

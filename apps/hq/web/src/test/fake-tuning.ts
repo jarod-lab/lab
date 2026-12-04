@@ -6,7 +6,10 @@ import { GUARDRAIL_IDS, type GuardrailId } from "../../../src/policy/guardrails"
 import { validatePolicy } from "../../../src/policy/validate"
 import { isWidening } from "../../../src/policy/widening"
 import { replayPolicy, type ReplayItem } from "../../../src/tuning/replay"
-import { isCandidatePath } from "../../../src/tuning/paths"
+import { SYSTEM_SAVE_PATHS } from "../../../src/policy/constants"
+import { isCandidatePath, isExperimentPath } from "../../../src/tuning/paths"
+import { REPLAY_ITEM_CAP } from "../../../src/data/replay"
+import { CONNECTED_SIGNAL_SOURCES } from "../../../src/work/machine"
 import {
   DEMOTE,
   LADDER_CLASSES,
@@ -202,6 +205,27 @@ export const tuningWaitingOf = (view: TuningView): number =>
   view.experiments.filter((e) => e.status === "awaiting_founder" || e.status === "revert_failed")
     .length + view.proposals.filter((p) => p.kind === "promotion").length
 
+/**
+ * What a fresh hq's get_tuning says about enforcement, from the autonomy state itself: the settings
+ * an experiment may change and whether the ladder's levels are enforced. A fake given no tuning of
+ * its own takes these, so changing the autonomy fixture's enforcement never leaves a tuning view hq
+ * could not hold; one given its own tuning is held to them by `strict`.
+ */
+export function enforcementViewOf(state: FakeHqState): {
+  experimentPaths: string[]
+  enforced: boolean
+} {
+  return {
+    experimentPaths: SYSTEM_SAVE_PATHS.filter((p) =>
+      isExperimentPath(p, {
+        enforcement: state.autonomy.enforcement,
+        decisions: decisionsOf(state),
+      }),
+    ),
+    enforced: state.autonomy.enforcement.autonomy === "enforced",
+  }
+}
+
 /** The founders' decisions as the state's own reply says them (never an imported constant). */
 function decisionsOf(state: FakeHqState): FounderDecisions {
   const d = state.autonomy.decisions
@@ -223,6 +247,10 @@ export function tuningRoutes(env: Env) {
   const bad = (message: string, hint?: string) => appError(400, "BAD_REQUEST", message, hint)
   const invalid = (error: z.ZodError) => appError(400, "BAD_REQUEST", z.prettifyError(error))
   const policy = () => state.autonomy.policy as PolicyConfig
+  const experimentCtx = () => ({
+    enforcement: state.autonomy.enforcement,
+    decisions: decisionsOf(state),
+  })
 
   /** The fixtures the fake serves must be what hq returns: the strict shape, and coherent. */
   function strict(record: boolean) {
@@ -256,8 +284,21 @@ export function tuningRoutes(env: Env) {
         fail(`experiment #${e.number}: awaitingFounder disagrees with its status`)
       }
     }
-    for (const path of state.tuning.experimentPaths) {
-      if (!isCandidatePath(path)) fail(`${path} is not a candidate path`)
+    // hq computes the list from what is enforced and what the founders allow, never a free choice.
+    const allowed = SYSTEM_SAVE_PATHS.filter((p) => isExperimentPath(p, experimentCtx()))
+    if (state.tuning.experimentPaths.join() !== allowed.join()) {
+      fail(
+        `experimentPaths is [${state.tuning.experimentPaths.join(", ")}] but the enforcement ` +
+          `table and the founders' decisions allow [${allowed.join(", ")}]`,
+      )
+    }
+    const enforced = state.autonomy.enforcement.autonomy === "enforced"
+    for (const row of state.tuning.ladder) {
+      if (row.enforced !== enforced) {
+        fail(
+          `ladder row ${row.cls}: enforced is ${row.enforced}, the enforcement table says ${enforced}`,
+        )
+      }
     }
     for (const id of Object.keys(state.tuningDecidedProposals)) {
       if (state.tuning.proposals.some((p) => p.id === id)) {
@@ -420,7 +461,7 @@ export function tuningRoutes(env: Env) {
     for (const c of draft.changes) {
       if (paths.has(c.path)) return bad(`${c.path} is named twice`)
       paths.add(c.path)
-      if (!state.tuning.experimentPaths.includes(c.path)) {
+      if (!isExperimentPath(c.path, experimentCtx())) {
         if (isCandidatePath(c.path)) {
           return bad(
             `${c.path}: nothing enforces this setting`,
@@ -708,6 +749,9 @@ export function tuningRoutes(env: Env) {
       if (pending.kind !== "experiment") {
         return bad("Only an experiment proposal is started: a promotion is promoted")
       }
+      // hq reads the stored policy (an unreadable one is a 500) before it checks the proposal.
+      const brokenPolicy = unreadableReply()
+      if (brokenPolicy) return brokenPolicy
       if (pending.changes.some((c) => !valuesEqual(readLeaf(policy(), c.path), c.before))) {
         return appError(409, "CONFLICT", STALE, STALE_HINT)
       }
@@ -804,6 +848,14 @@ export function tuningRoutes(env: Env) {
     const broken = unreadableReply()
     if (broken) return broken
 
+    const windowEnd = new Date(state.factoryStatus.now).getTime()
+    const started = (state.replayItems as ReplayItem[]).filter(
+      (i) => i.at.getTime() >= windowEnd - days * DAY_MS && i.at.getTime() < windowEnd,
+    )
+    if (started.length > REPLAY_ITEM_CAP) {
+      return appError(400, "BAD_REQUEST", "too many incidents to replay", "Choose fewer days.")
+    }
+
     const decisions = decisionsOf(state)
     const unlocks = state.autonomy.unlocks as Parameters<typeof validatePolicy>[1]["unlocks"]
     const before = policy()
@@ -821,7 +873,7 @@ export function tuningRoutes(env: Env) {
     const notes: string[] = [...report.notes]
     for (const c of changes) {
       const cls = c.path.startsWith("autonomy.") ? c.path.slice("autonomy.".length) : null
-      if (cls && !["github_issue", "ci_failure", "manual"].includes(cls)) {
+      if (cls && !(CONNECTED_SIGNAL_SOURCES as readonly string[]).includes(cls)) {
         notes.push(
           `Not connected: ${cls} sends no signals to this hq, so no past item can be replayed for it.`,
         )

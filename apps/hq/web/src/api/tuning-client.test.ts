@@ -5,10 +5,13 @@ import { describe, expect, it } from "vitest"
 import { createFakeHq, fakeViolations } from "../test/fake-hq"
 import {
   emptyTuningFixture,
+  experimentFixture,
   proposalViewFixture,
   tuningFixture,
   tuningWorldFixture,
 } from "../test/fixtures"
+import { REPLAY_ITEM_CAP } from "../../../src/data/replay"
+import type { ReplayItem } from "../../../src/tuning/replay"
 import { createHqClient } from "./client"
 import { HqError } from "./errors"
 import { createQueryClient } from "./query-client"
@@ -69,7 +72,7 @@ describe("the Tuning methods of the hq client", () => {
     expect((error as HqError).kind).toBe("server")
   })
 
-  it("the app has no method for run_tuner or the sweep, and the fake answers neither as a founder action", () => {
+  it("the app has no method for run_tuner or the sweep, so a call to one is not a client call", () => {
     const client = createHqClient({ fetch: createFakeHq().fetch }) as unknown as Record<
       string,
       unknown
@@ -84,7 +87,6 @@ describe("hqKeys.tuning", () => {
   it("hqKeys.tuning() has the prefix ['tuning']", () => {
     expect(hqKeys.tuning()).toEqual(["tuning"])
     // every Tuning key a screen adds starts with it, so one invalidation refreshes them all
-    expect(hqKeys.tuning()[0]).toBe("tuning")
     // and it collides with no other prefix
     const others = [
       hqKeys.autonomy(),
@@ -116,7 +118,8 @@ describe("a Tuning write and the screens that show what it changed", () => {
     await read(hqKeys.tuning(), "tuning", () => client.getTuning())
     await read(hqKeys.autonomyPolicy(), "autonomy", () => client.getAutonomyPolicy())
     await read(hqKeys.policyChanges(), "changes", () => client.listPolicyChanges())
-    await read(hqKeys.factoryStatus(), "status", () => client.getFactoryStatus())
+    await read(hqKeys.factoryStatus(), "factoryStatus", () => client.getFactoryStatus())
+    await read(hqKeys.status(), "gate", () => client.status())
     await read(hqKeys.workBoard(), "work", () => client.getWorkBoard())
     await read(hqKeys.sdlc("7d"), "sdlc", () => client.getSdlc({ range: "7d" }))
 
@@ -130,8 +133,9 @@ describe("a Tuning write and the screens that show what it changed", () => {
     expect(stale(hqKeys.factoryStatus())).toBe(true)
     expect(stale(hqKeys.workBoard())).toBe(false)
     expect(stale(hqKeys.sdlc("7d"))).toBe(false)
-    // The gate's probe is not the status counts: it stays.
-    expect(hqKeys.status()).not.toEqual(hqKeys.factoryStatus())
+    // The gate's probe is not the status counts: it stays, and was fetched once.
+    expect(stale(hqKeys.status())).toBe(false)
+    expect(fetches.gate).toBe(1)
   })
 
   it("mutations are never retried: the app's query client says retry false, and a 500 is one POST", async () => {
@@ -192,7 +196,6 @@ describe("a Tuning write and the screens that show what it changed", () => {
     })
     expect(replayReportSchema.safeParse(report).success).toBe(true)
     expect(report.headline).toContain("Nothing to replay")
-    expect(proposalViewFixture().kind).toBe("experiment")
   })
 })
 
@@ -237,6 +240,139 @@ describe("the fake refuses a tuning state hq would never hold", () => {
       refusal({ tuning: { ...world.tuning, proposals: [...world.tuning.proposals].reverse() } }),
     ).toContain("newest first")
     expect(refusal({})).toBe("")
+  })
+
+  it("the allow-list and the ladder follow the enforcement table: a path nothing enforces is refused", async () => {
+    const world = tuningWorldFixture()
+    // a fixture listing a recorded-only path (the enforcement table says autonomy is recorded)
+    expect(
+      refusal({
+        tuning: {
+          ...world.tuning,
+          experimentPaths: [...world.tuning.experimentPaths, "autonomy.github_issue"],
+        },
+      }),
+    ).toContain("experimentPaths")
+    // a ladder row that claims enforcement the table does not give
+    expect(
+      refusal({
+        tuning: {
+          ...world.tuning,
+          ladder: world.tuning.ladder.map((row) => ({ ...row, enforced: true })),
+        },
+      }),
+    ).toContain("enforced is true")
+    // and a request for such a path is hq's own refusal
+    const hq = createFakeHq({ ...tuningWorldFixture() })
+    const client = createHqClient({ fetch: hq.fetch })
+    const error = await client
+      .createExperiment({
+        ...draft,
+        changes: [{ path: "autonomy.github_issue", after: "open_pr" }],
+      })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      )
+    expect((error as HqError).message).toBe("autonomy.github_issue: nothing enforces this setting")
+    // an empty list is no more allowed than a longer one: the list is computed, never chosen
+    expect(refusal({ tuning: { ...world.tuning, experimentPaths: [] } })).toContain(
+      "experimentPaths",
+    )
+  })
+
+  it("three open experiments refuse a fourth, on a path none of them holds", async () => {
+    const world = tuningWorldFixture()
+    const held = (n: number) =>
+      experimentFixture({
+        id: `exp-${n}`,
+        number: n,
+        status: "awaiting_founder",
+        awaitingFounder: true,
+        label: "Waiting for a founder",
+        tone: "attention",
+        changeText: "attempts.timeoutMinutes 30 to 20",
+      })
+    const hq = createFakeHq({
+      ...world,
+      tuning: {
+        ...world.tuning,
+        experiments: [held(3), held(2), ...world.tuning.experiments],
+      },
+      tuningExperiments: {
+        ...world.tuningExperiments,
+        "exp-2": {
+          changes: [{ path: "attempts.timeoutMinutes", before: 30, after: 20 }],
+          appliedVersion: null,
+          endedVersion: null,
+        },
+        "exp-3": {
+          changes: [{ path: "headroomReservePercent", before: 10, after: 15 }],
+          appliedVersion: null,
+          endedVersion: null,
+        },
+      },
+      tuningNextNumber: 4,
+    })
+    const client = createHqClient({ fetch: hq.fetch })
+    const error = await client
+      .createExperiment({ ...draft, changes: [{ path: "attempts.perItem", after: 2 }] })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      )
+    expect((error as HqError).kind).toBe("conflict")
+    expect((error as HqError).message).toBe("3 experiments are already open")
+  })
+
+  it("a replay of more incidents than hq reads into memory is refused, as hq refuses it", async () => {
+    const hq = createFakeHq()
+    const at = new Date(Date.parse(hq.state.factoryStatus.now) - 3_600_000)
+    const incident = (n: number): ReplayItem => ({
+      itemId: `item-${n}`,
+      displayId: `FAC-${n}`,
+      title: `Incident ${n}`,
+      cls: "github_issue",
+      at,
+      attemptsToday: 0,
+      itemAttemptsUsed: 0,
+      itemAttemptLimit: null,
+      merge: null,
+      outcome: "done",
+    })
+    hq.state.replayItems = Array.from({ length: REPLAY_ITEM_CAP + 1 }, (_, n) => incident(n))
+    const client = createHqClient({ fetch: hq.fetch })
+    const call = () =>
+      client.replayPolicyChange({ changes: [{ path: "attempts.perDay", after: 5 }] })
+    const error = await call().then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect((error as HqError).message).toBe("too many incidents to replay")
+    expect((error as HqError).hint).toBe("Choose fewer days.")
+    hq.state.replayItems = hq.state.replayItems.slice(1)
+    expect((await call()).evaluated).toBe(REPLAY_ITEM_CAP)
+  })
+
+  it("starting a stale proposal reads the stored policy first: an unreadable one is a 500, not a 409", async () => {
+    const world = tuningWorldFixture()
+    const stale = proposalViewFixture({
+      id: "proposal-stale",
+      changes: [{ path: "attempts.perItem", before: 99, after: 98 }],
+    })
+    const hq = createFakeHq({
+      ...world,
+      tuning: { ...world.tuning, proposals: [stale] },
+    })
+    const client = createHqClient({ fetch: hq.fetch })
+    const start = () =>
+      client.decideTuningProposal({ proposalId: "proposal-stale", decision: "start" }).then(
+        () => null,
+        (e: unknown) => e as HqError,
+      )
+    expect((await start())?.status).toBe(409)
+    hq.state.autonomyUnreadable = { version: 1 } as never
+    expect((await start())?.status).toBe(500)
   })
 
   it("an agent's call: run_tuner and the sweep have no route, and calling one is a violation", async () => {

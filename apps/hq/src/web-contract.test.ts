@@ -33,10 +33,13 @@ import {
   savedPolicyReplySchema,
   createdExperimentSchema,
   experimentDecisionReplySchema,
+  PROPOSAL_DECIDED_STATUSES,
   PROPOSAL_KINDS,
   PROPOSAL_SOURCES,
+  WINDOW_KINDS,
   proposalDecisionReplySchema,
   replayReportSchema,
+  replayRowSchema,
   sdlcViewSchema as sdlcViewSchemaWeb,
   tuningViewSchema,
   sessionReplySchema,
@@ -81,7 +84,14 @@ import {
   valueStrict,
 } from "../web/src/test/fake-intent"
 import { sdlcStrict } from "../web/src/test/fake-sdlc"
-import { tuningWaitingOf } from "../web/src/test/fake-tuning"
+import {
+  createdExperimentStrict,
+  experimentDecisionStrict,
+  proposalDecisionStrict,
+  replayStrict as replayReportStrict,
+  tuningStrict,
+  tuningWaitingOf,
+} from "../web/src/test/fake-tuning"
 import {
   createFakeHq,
   digestStrict,
@@ -116,18 +126,20 @@ import { requestDesign, recordVersion } from "./data/designs"
 import { createGoal } from "./data/goals"
 import { insertPolicyVersion } from "./data/policy"
 import { seedSdlcFixture } from "./data/sdlc.test.helpers"
-import { resetWork, seedItem } from "./data/work.test.helpers"
+import { resetWork, seedAttempt, seedItem } from "./data/work.test.helpers"
 import { createProposal } from "./data/proposals"
 import { maximalSpecFields, specBody } from "./data/spec-guard.test.helpers"
 import { createSpec } from "./data/specs"
 import {
   entries,
   entryVersions,
+  EXPERIMENT_WINDOW_KINDS,
   proposals,
   runs,
   spend,
   TUNING_PROPOSAL_KINDS,
   TUNING_PROPOSAL_SOURCES,
+  TUNING_PROPOSAL_STATUSES,
   tuningProposals,
 } from "./db/schema"
 import { sdlcFixture as metricsFixture } from "./metrics/fixture"
@@ -5017,8 +5029,13 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     guardrails: [{ id: "changeFailRate" }],
     window: { kind: "items", n: 15 },
   }
-  const view = async (send: typeof real | typeof faked) =>
-    tuningViewSchema.parse((await send("GET", "/v1/tuning")).body)
+  // zod's plain object drops a key it does not know, so the view is first held to its exact key
+  // set, in both: a key hq adds to an experiment, a proposal or a change-log entry fails here.
+  const view = async (send: typeof real | typeof faked) => {
+    const body = (await send("GET", "/v1/tuning")).body
+    expect(tuningStrict.safeParse(body).success, "get_tuning carries exactly hq's keys").toBe(true)
+    return tuningViewSchema.parse(body)
+  }
   /** What an experiment's view says that is not an id or a time. */
   const stable = (e: ReturnType<typeof tuningViewSchema.parse>["experiments"][number]) => {
     const { id: _id, startedAt: _startedAt, ...rest } = e
@@ -5143,6 +5160,7 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     const { r, f } = await both("POST", "/v1/experiments", draft)
     expect(r.status).toBe(200)
     for (const seen of [r, f]) {
+      expect(createdExperimentStrict.safeParse(seen.body).success).toBe(true)
       expect(createdExperimentSchema.safeParse(seen.body).success).toBe(true)
       expect(Object.keys(seen.body as object).sort()).toEqual(
         ["experimentId", "number", "policyVersion", "status", "widening"].sort(),
@@ -5193,7 +5211,7 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     expect((second.r.body as { number: number }).number).toBe(2)
   })
 
-  it("create_experiment's refusals say what hq says: the draft's checks, the held path, the open limit and Phase 5's violations", async () => {
+  it("create_experiment's refusals say what hq says: the draft's checks, the held path and Phase 5's violations", async () => {
     const bad = async (over: object, status = 400) => {
       const { r } = await both("POST", "/v1/experiments", { ...draft, ...over })
       expect(r.status, JSON.stringify(over)).toBe(status)
@@ -5254,14 +5272,16 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     const held = await both("POST", "/v1/experiments", draft)
     expect(held.r.status).toBe(409)
     expect(errorOf(held.r)?.message).toBe("attempts.perDay is held by experiment #2")
-    // three open, a fourth is refused
+    // a second experiment on another path starts; a third on the first's path is still held (the
+    // open limit needs three open experiments on three paths, which only the fake's fixtures reach)
     await both("POST", "/v1/experiments", {
       ...draft,
       changes: [{ path: "attempts.perItem", after: 2 }],
     })
-    const third = { ...draft, changes: [{ path: "attempts.perDay", after: 10 }] }
-    const full = await both("POST", "/v1/experiments", third)
-    expect(full.r.status).toBe(409)
+    const again = { ...draft, changes: [{ path: "attempts.perDay", after: 10 }] }
+    const heldAgain = await both("POST", "/v1/experiments", again)
+    expect(heldAgain.r.status).toBe(409)
+    expect(errorOf(heldAgain.r)?.message).toBe("attempts.perDay is held by experiment #2")
   })
 
   it("decide_experiment: keep from running is 409, revert is 200 and puts the value back, a second is 409, and the words agree", async () => {
@@ -5293,6 +5313,8 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     const reverted = await send({ decision: "revert", note: "no" })
     expect(reverted.r.status).toBe(200)
     expect(experimentDecisionReplySchema.safeParse(reverted.r.body).success).toBe(true)
+    expect(experimentDecisionStrict.safeParse(reverted.r.body).success).toBe(true)
+    expect(experimentDecisionStrict.safeParse(reverted.f.body).success).toBe(true)
     expect(reverted.f.body).toEqual(reverted.r.body)
     expect(reverted.r.body).toEqual({ status: "reverted" })
     const [vr, vf] = [await view(real), await view(faked)]
@@ -5336,6 +5358,8 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     const declined = await decide("p-decline", { decision: "decline" })
     expect(declined.r.status).toBe(200)
     expect(proposalDecisionReplySchema.safeParse(declined.r.body).success).toBe(true)
+    expect(proposalDecisionStrict.safeParse(declined.r.body).success).toBe(true)
+    expect(proposalDecisionStrict.safeParse(declined.f.body).success).toBe(true)
     expect(declined.f.body).toEqual({ status: "declined" })
     const again = await decide("p-decline", { decision: "decline" })
     expect(again.r.status).toBe(409)
@@ -5345,6 +5369,7 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     expect(promoted.r.status).toBe(200)
     expect(promoted.f.body).toEqual(promoted.r.body)
     expect(promoted.r.body).toEqual({ status: "accepted", policyVersion: 1 })
+    expect(proposalDecisionStrict.safeParse(promoted.r.body).success).toBe(true)
     const [vr, vf] = [await view(real), await view(faked)]
     expect(vf.ladder).toEqual(vr.ladder)
     expect(vf.ladder[0]).toMatchObject({
@@ -5368,6 +5393,8 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     // a start: the experiment the proposal's default draft makes
     const started = await decide("p-exp", { decision: "start" })
     expect(started.r.status).toBe(200)
+    expect(proposalDecisionStrict.safeParse(started.r.body).success).toBe(true)
+    expect(proposalDecisionStrict.safeParse(started.f.body).success).toBe(true)
     expect(Object.keys(started.f.body as object).sort()).toEqual([
       "experimentId",
       "policyVersion",
@@ -5394,12 +5421,47 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
   })
 
   it("replay_policy_change: the report is hq's, key for key and value for value, blocked or not, and its refusals agree", async () => {
+    // one incident with two fix attempts (the newest an hour before hq's clock), so a real row exists
+    const firstAt = new Date("2026-11-17T10:00:00Z")
+    const startedAt = new Date("2026-11-17T11:00:00Z")
+    const item = await seedItem(hq.db, {
+      source: "github_issue",
+      state: "stopped",
+      title: "A replayed incident",
+      now: firstAt,
+    })
+    await seedAttempt(hq.db, item.id, { number: 1, now: firstAt, result: "approved" })
+    await seedAttempt(hq.db, item.id, { number: 2, now: startedAt, result: "approved" })
+    fake.state.replayItems = [
+      {
+        itemId: item.id,
+        displayId: item.displayId,
+        title: "A replayed incident",
+        cls: "github_issue",
+        at: startedAt,
+        attemptsToday: 1,
+        itemAttemptsUsed: 1,
+        itemAttemptLimit: null,
+        merge: null,
+        outcome: "stopped",
+      },
+    ]
     const ok = await both("POST", "/v1/tuning/replay", {
       changes: [{ path: "attempts.perDay", after: 5 }],
     })
     expect(ok.r.status).toBe(200)
     expect(replayReportSchema.safeParse(ok.r.body).success).toBe(true)
     expect(ok.f.body).toEqual(ok.r.body)
+    expect((ok.r.body as { evaluated: number }).evaluated).toBe(1)
+    // a change that moves the incident: a real row, which the web's row schema must parse
+    const moved = await both("POST", "/v1/tuning/replay", {
+      changes: [{ path: "attempts.perItem", after: 1 }],
+    })
+    expect(replayReportStrict.safeParse(moved.r.body).success).toBe(true)
+    const rows = (moved.r.body as { rows: unknown[] }).rows
+    expect(rows).toHaveLength(1)
+    expect(replayRowSchema.safeParse(rows[0]).success).toBe(true)
+    expect(moved.f.body).toEqual(moved.r.body)
     const blocked = await both("POST", "/v1/tuning/replay", {
       changes: [{ path: "autonomy.ci_failure", after: "auto_merge" }],
       days: 7,
@@ -5449,5 +5511,9 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
   it("the vocabularies the web names are the ones hq's schema and constant modules declare", () => {
     expect([...PROPOSAL_KINDS]).toEqual([...TUNING_PROPOSAL_KINDS])
     expect([...PROPOSAL_SOURCES]).toEqual([...TUNING_PROPOSAL_SOURCES])
+    expect([...WINDOW_KINDS]).toEqual([...EXPERIMENT_WINDOW_KINDS])
+    expect([...PROPOSAL_DECIDED_STATUSES]).toEqual(
+      TUNING_PROPOSAL_STATUSES.filter((status) => status !== "pending"),
+    )
   })
 })

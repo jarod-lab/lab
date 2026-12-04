@@ -10,6 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import {
   HQ_DEPLOY_GRACE_MINUTES,
   HQ_VERIFY_WINDOW_HOURS,
+  LADDER_ISSUES,
+  SEED_EXPERIMENT,
   SETTLED_AFTER_MINUTES,
   seedTuning,
   TUNING_ISSUES,
@@ -17,7 +19,7 @@ import {
   type TuningSeedResult,
 } from "../scripts/seed-tuning.mjs"
 import { DEPLOY_GRACE_MINUTES, VERIFY_WINDOW_HOURS } from "./work/constants"
-import { sdlcViewSchema } from "../web/src/api/schemas"
+import { sdlcViewSchema, tuningViewSchema } from "../web/src/api/schemas"
 import { createHqHarness } from "./app.test.helpers"
 
 const BASE = "http://localhost:3100"
@@ -67,7 +69,7 @@ describe("seed-tuning.mjs", () => {
   }
 
   it("builds the extra items on top of the base board", () => {
-    expect(first.built).toEqual(TUNING_ISSUES.map(String))
+    expect(first.built).toEqual([...TUNING_ISSUES, ...LADDER_ISSUES].map(String))
     expect(first.base.built.length).toBeGreaterThan(0)
   })
 
@@ -94,11 +96,37 @@ describe("seed-tuning.mjs", () => {
     expect(view.sources.filter((s) => s.connected).length).toBeGreaterThan(0)
   })
 
+  it("Task 14: one running experiment and two pending promotions, as the founder, and warnings say nothing is missing", async () => {
+    expect(first.warnings).toEqual([])
+    const res = await hq.app.request(`${BASE}/v1/tuning`, { headers: { cookie } })
+    const view = tuningViewSchema.parse(await res.json())
+    expect(view.experiments).toHaveLength(1)
+    expect(view.experiments[0]).toMatchObject({
+      title: SEED_EXPERIMENT.title,
+      status: "running",
+      widening: false,
+      changeText: "attempts.perDay 40 to 30",
+    })
+    expect(
+      view.proposals
+        .map((p) => [p.kind, p.source, p.changes[0]?.path].join())
+        .sort((a, b) => a.localeCompare(b)),
+    ).toEqual([
+      "promotion,earned_autonomy,autonomy.ci_failure",
+      "promotion,earned_autonomy,autonomy.github_issue",
+    ])
+    // The experiment was a founder's own save: one policy version, and hq says whose.
+    expect(view.changeLog).toHaveLength(1)
+    expect(view.changeLog[0]?.experiment?.number).toBe(1)
+  })
+
   it("a second run writes nothing new", async () => {
     const second = await seedTuning({ baseUrl: BASE, cookie, fetch: appFetch(hq) })
     expect(second.built).toEqual([])
     expect(second.base.built).toEqual([])
-    expect(second.found).toEqual(TUNING_ISSUES.map(String))
+    expect(second.found).toEqual([...TUNING_ISSUES, ...LADDER_ISSUES].map(String))
+    expect(second.experiment.started).toBe(false)
+    expect(second.proposals.ran).toBe(false)
     expect(TUNING_ITEMS.length).toBe(TUNING_ISSUES.length)
     expect(second.touched.filter((t) => t.startsWith("POST"))).toEqual([])
   })

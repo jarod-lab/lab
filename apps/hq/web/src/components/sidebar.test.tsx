@@ -32,6 +32,7 @@ describe("Sidebar", () => {
       "/app/approvals",
       "/app/designs",
       "/app/sdlc",
+      "/app/tuning",
       "/app/readiness",
       "/app/runner",
     ])

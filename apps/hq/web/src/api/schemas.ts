@@ -11,6 +11,8 @@ import {
   type SignalClass,
 } from "../../../src/policy/constants"
 import { GUARDRAIL_IDS, type GuardrailId } from "../../../src/policy/guardrails"
+import { TIER_IDS } from "../../../src/policy/constants"
+import { EXPERIMENT_DECISIONS, EXPERIMENT_STATUSES } from "../../../src/tuning/constants"
 import { METRIC_IDS, SDLC_RANGES } from "../../../src/metrics/constants"
 import type { MetricValue, SdlcView } from "../../../src/metrics/types"
 import { SIGNAL_SOURCES } from "../../../src/work/machine"
@@ -642,3 +644,187 @@ export const sdlcViewSchema = z.object({
     }),
   ),
 }) satisfies z.ZodType<SdlcView>
+
+// ---- Tuning (Phase 7) ----------------------------------------------------------------------------
+// The web's mirror of operations/tuning.ts and operations/tuning-proposals.ts (those files
+// import the database, so the browser cannot). The vocabularies come from the same constant
+// modules hq's schemas use, never retyped; the ones that live only in db/schema (a proposal's
+// kind and source, an experiment's window kind, a proposal's decided statuses) are pinned to it
+// by web-contract.test.ts. The contract rows parse hq's replies and the fake's with these.
+
+export const PROPOSAL_KINDS = ["experiment", "promotion"] as const
+export const PROPOSAL_SOURCES = ["tuner", "earned_autonomy"] as const
+export const GUARDRAIL_STATES = ["within", "watch", "breached", "no_data"] as const
+export const EXPERIMENT_TONES = ["ok", "attention", "bad"] as const
+export const WINDOW_KINDS = ["items", "days"] as const
+/** What a decision leaves a proposal as: the stored statuses but `pending`. */
+export const PROPOSAL_DECIDED_STATUSES = ["accepted", "declined"] as const
+
+export const experimentViewSchema = z.object({
+  id: z.string(),
+  number: z.number().int(),
+  title: z.string(),
+  hypothesis: z.string(),
+  status: z.enum(EXPERIMENT_STATUSES),
+  label: z.string(),
+  tone: z.enum(EXPERIMENT_TONES),
+  changeText: z.string(),
+  scopeText: z.string(),
+  progress: z.object({
+    done: z.number(),
+    of: z.number(),
+    pct: z.number(),
+    label: z.string(),
+  }),
+  sofar: z.string(),
+  guardrails: z.array(
+    z.object({
+      id: z.enum(GUARDRAIL_IDS),
+      text: z.string(),
+      state: z.enum(GUARDRAIL_STATES),
+    }),
+  ),
+  widening: z.boolean(),
+  decision: z.enum(EXPERIMENT_DECISIONS).nullable(),
+  startedAt: iso,
+  awaitingFounder: z.boolean(),
+  expiresAt: iso.nullable(),
+})
+export type ExperimentView = z.infer<typeof experimentViewSchema>
+
+export const tunerProposalViewSchema = z.object({
+  id: z.string(),
+  kind: z.enum(PROPOSAL_KINDS),
+  source: z.enum(PROPOSAL_SOURCES),
+  title: z.string(),
+  evidence: z.string(),
+  risk: z.string(),
+  changes: z.array(policyChangeSchema),
+  createdAt: iso,
+})
+export type TunerProposalView = z.infer<typeof tunerProposalViewSchema>
+
+export const ladderEntryViewSchema = z.object({
+  cls: z.enum(SIGNAL_CLASSES),
+  label: z.string(),
+  connected: z.boolean(),
+  level: z.enum(LEVELS),
+  nextLevel: z.enum(LEVELS).nullable(),
+  rule: z.string(),
+  progress: z.object({ have: z.number(), need: z.number(), label: z.string() }),
+  eligible: z.boolean(),
+  blockedBy: z.enum(["founder_decision", "readiness"]).nullable(),
+  demotionDue: z.boolean(),
+  anchorItemId: z.string().nullable(),
+  counted: z.array(z.object({ displayId: z.string(), prNumber: z.number().int().nullable() })),
+  enforced: z.boolean(),
+})
+export type LadderEntryView = z.infer<typeof ladderEntryViewSchema>
+
+const guardrailConfigSchema = z.object({
+  kind: z.enum(["guardrail", "target"]),
+  direction: z.enum(["max", "min"]),
+  limit: z.number(),
+})
+export type GuardrailConfigView = z.infer<typeof guardrailConfigSchema>
+
+export const tuningViewSchema = z.object({
+  now: iso,
+  experiments: z.array(experimentViewSchema),
+  proposals: z.array(tunerProposalViewSchema),
+  ladder: z.array(ladderEntryViewSchema),
+  changeLog: z.array(
+    policyChangeEntrySchema.extend({
+      experiment: z
+        .object({ id: z.string(), number: z.number().int(), title: z.string(), status: z.string() })
+        .nullable(),
+    }),
+  ),
+  guardrails: z.object({
+    changeFailRate: guardrailConfigSchema,
+    reworkRate: guardrailConfigSchema,
+    failedRecovery: guardrailConfigSchema,
+    attemptsPerFix: guardrailConfigSchema,
+    stillResolved24h: guardrailConfigSchema,
+  }),
+  experimentPaths: z.array(z.string()),
+})
+export type TuningView = z.infer<typeof tuningViewSchema>
+export type TuningChangeLogEntry = TuningView["changeLog"][number]
+
+export const createdExperimentSchema = z.object({
+  experimentId: z.string(),
+  number: z.number().int(),
+  status: z.literal("running"),
+  policyVersion: z.number().int(),
+  widening: z.boolean(),
+})
+export type CreatedExperiment = z.infer<typeof createdExperimentSchema>
+export const experimentDecisionReplySchema = z.object({ status: z.enum(EXPERIMENT_STATUSES) })
+export const proposalDecisionReplySchema = z.object({
+  status: z.enum(PROPOSAL_DECIDED_STATUSES),
+  experimentId: z.string().optional(),
+  policyVersion: z.number().int().optional(),
+})
+export type ProposalDecisionReply = z.infer<typeof proposalDecisionReplySchema>
+
+/** The input of `create_experiment`: what the client sends and what the fake validates again. */
+export interface ExperimentDraftInput {
+  title: string
+  hypothesis: string
+  changes: { path: string; after: number | string }[]
+  primaryMetric: (typeof METRIC_IDS)[number]
+  guardrails: { id: GuardrailId; limit?: number }[]
+  window: { kind: (typeof WINDOW_KINDS)[number]; n: number }
+  autoKeep?: boolean
+  proposalId?: string
+}
+
+// replay_policy_change (T13's shape, C8): a dry run, labelled "would have" on the screen.
+export const replayRowSchema = z.object({
+  itemId: z.string(),
+  displayId: z.string(),
+  title: z.string(),
+  cls: z.enum(SIGNAL_CLASSES),
+  at: iso,
+  outcome: z.enum(["done", "reopened", "stopped", "open"]),
+  start: z.object({ before: z.string(), after: z.string() }),
+  dispatch: z.object({ before: z.string(), after: z.string() }),
+  merge: z
+    .object({
+      before: z.enum(["founder", "policy"]),
+      after: z.enum(["founder", "policy"]),
+      tier: z.enum(TIER_IDS),
+      reasons: z.array(z.string()),
+    })
+    .nullable(),
+  what: z.string(),
+})
+export const replayReportSchema = z.object({
+  days: z.number().int(),
+  from: iso,
+  to: iso,
+  baseVersion: z.number().int(),
+  evaluated: z.number().int(),
+  headline: z.string(),
+  blocked: z.object({ message: z.string(), violations: z.array(violationSchema) }).nullable(),
+  notes: z.array(z.string()),
+  changes: z.array(policyChangeSchema),
+  cannotReplay: z.array(z.string()),
+  limits: z.string(),
+  startsRefused: z.number().int(),
+  startsNewlyAllowed: z.number().int(),
+  dispatch: z.object({ allowedBefore: z.number().int(), allowedAfter: z.number().int() }),
+  mergeByPolicyBefore: z.number().int(),
+  mergeByPolicy: z.number().int(),
+  mergeByPolicyLaterReopened: z.number().int(),
+  mergeStaysFounder: z.object({
+    total: z.number().int(),
+    tiers: z.record(z.string(), z.number().int()),
+    reasons: z.record(z.string(), z.number().int()),
+  }),
+  rowsTotal: z.number().int(),
+  rows: z.array(replayRowSchema),
+})
+export type ReplayReport = z.infer<typeof replayReportSchema>
+export type ReplayRowView = z.infer<typeof replayRowSchema>

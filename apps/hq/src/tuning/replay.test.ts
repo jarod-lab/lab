@@ -104,6 +104,38 @@ describe("replayPolicy", () => {
     expect(report.headline).toContain("would have")
   })
 
+  describe("a per-item `unlocks` overrides the report's, null included", () => {
+    it("an item with `unlocks: null` beside a report-level TIER3 stays founder: its own repo has no readiness results", () => {
+      const report = run([item(1, { unlocks: null })], withAutonomy("ci_failure", "auto_merge"), {
+        unlocks: TIER3,
+      })
+      expect(report.mergeByPolicy).toBe(0)
+      expect(report.mergeStaysFounder.total).toBe(1)
+      // the reason is readiness (the item's own repo has no results), not a missing fact
+      expect(Object.keys(report.mergeStaysFounder.reasons)).toEqual(["readiness"])
+    })
+
+    it("an item with its own TIER3 beside a report-level null merges: the repo's results are the item's", () => {
+      const report = run([item(1, { unlocks: TIER3 })], withAutonomy("ci_failure", "auto_merge"), {
+        unlocks: null,
+      })
+      expect(report.mergeByPolicy).toBe(1)
+      expect(report.mergeStaysFounder.total).toBe(0)
+    })
+
+    it("an item with no `unlocks` of its own takes the report's, and each item is judged by its own", () => {
+      const items = [item(1), item(2, { unlocks: null }), item(3, { unlocks: TIER3 })]
+      const withReportLevel = run(items, withAutonomy("ci_failure", "auto_merge"), {
+        unlocks: TIER3,
+      })
+      expect(withReportLevel.mergeByPolicy).toBe(2)
+      const withoutReportLevel = run(items, withAutonomy("ci_failure", "auto_merge"), {
+        unlocks: null,
+      })
+      expect(withoutReportLevel.mergeByPolicy).toBe(1)
+    })
+  })
+
   it("counts the policy merges that were later reopened", () => {
     const items = [item(1), item(2, { outcome: "reopened" }), item(3, { outcome: "open" })]
     const report = run(items, withAutonomy("ci_failure", "auto_merge"))

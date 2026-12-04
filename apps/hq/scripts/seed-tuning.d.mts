@@ -23,12 +23,46 @@ export const SETTLED_AFTER_MINUTES: number
 /** The issue numbers of the extra items (seed-work.mjs uses 101 to 110). */
 export const TUNING_ISSUES: readonly number[]
 
+/** The issue numbers of the ladder items (two GitHub issues, ten CI failures). */
+export const LADDER_ISSUES: readonly number[]
+/** The one experiment the seed starts. */
+export const SEED_EXPERIMENT: {
+  title: string
+  hypothesis: string
+  path: string
+  step: number
+  primaryMetric: string
+  guardrails: { id: string }[]
+  window: { kind: "items" | "days"; n: number }
+}
+/** How many pending proposals the seed wants. */
+export const WANTED_PROPOSALS: number
+
+/** One call to hq's `/v1`: the parsed JSON, or a thrown error for a non-2xx. */
+export type SeedApi = (method: "GET" | "POST", path: string, body?: unknown) => Promise<any>
+export function seedProposals(
+  api: SeedApi,
+  warnings: string[],
+): Promise<{ created?: number; pending: number; ran: boolean }>
+export function seedExperiment(
+  api: SeedApi,
+  warnings: string[],
+): Promise<{ started: boolean; reason?: string; number?: number; from?: number; to?: number }>
+/** The command line, parsed: arguments, or `{ error }` (the line to print, exit code 2). */
+export function parseArgs(
+  argv: string[],
+):
+  | { baseUrl: string; cookieFile: string; repo?: string; allowRemote: boolean; clockUrl?: string }
+  | { error: string }
+
 export interface TuningSeedResult {
   /** The issue numbers of the extra items this run built, and the ones it found. */
   built: string[]
   found: string[]
   /** What `seedWork` did for the base board. */
   base: { built: string[]; found: string[] }
+  proposals: { created?: number; pending: number; ran: boolean }
+  experiment: { started: boolean; reason?: string; number?: number; from?: number; to?: number }
   warnings: string[]
   /** Every `METHOD /path` the script sent (not the base board's). */
   touched: string[]

@@ -1,3 +1,4 @@
+import type { SdlcRange } from "../../../src/metrics/constants"
 import type { ProposalStatus } from "./schemas"
 
 /** Every TanStack Query key the app uses. Screens invalidate by prefix. */
@@ -29,6 +30,9 @@ export const hqKeys = {
   designs: () => ["designs", "list"] as const,
   design: (ref: string) => ["designs", "design", ref] as const,
   designVersion: (ref: string, number: number) => ["designs", "version", ref, number] as const,
+  // SDLC: every key sits under ["sdlc"]; a range has its own.
+  sdlcAll: () => ["sdlc"] as const,
+  sdlc: (range: SdlcRange) => ["sdlc", range] as const,
   readiness: (repo?: string) =>
     (repo === undefined ? ["readiness"] : ["readiness", repo]) as readonly string[],
 }

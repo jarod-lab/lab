@@ -1,3 +1,9 @@
+import { computeSdlc } from "../../../src/metrics/compute"
+import type { MetricId, SdlcRange } from "../../../src/metrics/constants"
+import { sdlcFixture as metricsFixture } from "../../../src/metrics/fixture"
+import { rangeBounds } from "../../../src/metrics/range"
+import type { SdlcFacts } from "../../../src/metrics/types"
+import { DEFAULT_GUARDRAILS } from "../../../src/policy/guardrails"
 import type {
   AttemptView,
   AutonomyPolicyView,
@@ -15,6 +21,8 @@ import type {
   QuestionView,
   ReadinessView,
   RepoReadinessView,
+  SdlcView,
+  MetricValue,
   SpecDetail,
   UnlockView,
   WorkBoard,
@@ -1782,4 +1790,128 @@ export function mockDesignFilesFixture(): Record<string, Record<number, string |
     [MOCK_DESIGN_IDS.billing]: {},
     [MOCK_DESIGN_IDS.empty]: { 1: EMPTY_STATES_MD },
   }
+}
+
+// get_sdlc. `sdlcFixture(range)` is what hq answers for the metrics fixture's six items (the facts
+// of metrics/fixture.ts, selected for a range as the loader does, over the default guardrails and
+// no goals): the contract test holds it equal to the real body, value for value. Nothing here is a
+// number from the mock.
+
+/** The facts of one period as `loadFacts` selects them: items created in it or with an event in it. */
+function factsOf(
+  facts: SdlcFacts,
+  window: { from: Date; to: Date },
+  goals: SdlcFacts["goals"] = [],
+): SdlcFacts {
+  const inWindow = (d: Date) => d >= window.from && d < window.to
+  const ids = new Set(
+    facts.items
+      .filter(
+        (i) =>
+          inWindow(i.createdAt) || facts.events.some((e) => e.itemId === i.id && inWindow(e.at)),
+      )
+      .filter((i) => i.createdAt < window.to)
+      .map((i) => i.id),
+  )
+  return {
+    items: facts.items.filter((i) => ids.has(i.id)),
+    events: facts.events.filter((e) => ids.has(e.itemId) && e.at < window.to),
+    attempts: facts.attempts.filter(
+      (a) => ids.has(a.itemId) && (a.startedAt ?? a.finishedAt ?? window.from) < window.to,
+    ),
+    goals,
+    connected: facts.connected,
+  }
+}
+
+/** The one active goal of the fixture: what the contract test creates as real rows. */
+export const SDLC_GOAL = {
+  name: "Onboarding activation",
+  label: "Activation within 7 days",
+  unit: "%",
+  baseline: 38,
+  target: 50,
+  current: 41,
+}
+
+/** The goal as `list_goals` serves it; `id` is the real row's in the contract test. */
+function sdlcGoalFixture(id: string): GoalView {
+  return {
+    id,
+    name: SDLC_GOAL.name,
+    metric: {
+      label: SDLC_GOAL.label,
+      unit: SDLC_GOAL.unit,
+      baseline: SDLC_GOAL.baseline,
+      target: SDLC_GOAL.target,
+      source: "founder",
+      current: SDLC_GOAL.current,
+      currentAt: "2026-11-17T12:00:00.000Z",
+    },
+    state: "active",
+    progressPct: 25,
+    specs: [],
+    items: { linked: 0, done: 0, inFlight: 0 },
+    createdAt: "2026-11-17T12:00:00.000Z",
+    updatedAt: "2026-11-17T12:00:00.000Z",
+  }
+}
+
+export function sdlcFixture(range: SdlcRange = "7d", goalId = "goal-1"): SdlcView {
+  const { facts, now } = metricsFixture()
+  const bounds = rangeBounds(range, now)
+  return computeSdlc(factsOf(facts, bounds, [sdlcGoalFixture(goalId)]), {
+    range,
+    now,
+    guardrails: DEFAULT_GUARDRAILS,
+    prevFacts: factsOf(facts, { from: bounds.prevFrom, to: bounds.prevTo }),
+  })
+}
+
+/** The state the fake starts with: the fixture for each of the three ranges. */
+export function sdlcByRangeFixture(): Record<SdlcRange, SdlcView> {
+  return { "24h": sdlcFixture("24h"), "7d": sdlcFixture("7d"), "30d": sdlcFixture("30d") }
+}
+
+/** One tile of the 7 day fixture by id, with the given fields replaced. */
+export function sdlcTileFixture(id: MetricId, over: Partial<MetricValue> = {}): MetricValue {
+  const tile = sdlcFixture("7d")
+    .groups.flatMap((g) => g.tiles)
+    .find((t) => t.id === id)
+  if (!tile) throw new Error(`the fixture has no tile ${id}`)
+  return { ...tile, ...over }
+}
+
+/** A view with some tiles replaced (fields merged into the tile of that id). */
+export function sdlcWithTiles(
+  view: SdlcView,
+  patches: Partial<Record<MetricId, Partial<MetricValue>>>,
+): SdlcView {
+  return {
+    ...view,
+    groups: view.groups.map((g) => ({
+      ...g,
+      tiles: g.tiles.map((t) => ({ ...t, ...patches[t.id] })),
+    })),
+  }
+}
+
+/** A range with nothing in it: no items, so every tile is no data and Deploy is not connected. */
+export function emptySdlcFixture(range: SdlcRange = "7d"): SdlcView {
+  const { now } = metricsFixture()
+  return computeSdlc(
+    { items: [], events: [], attempts: [], goals: [], connected: metricsFixture().facts.connected },
+    {
+      range,
+      now,
+      guardrails: DEFAULT_GUARDRAILS,
+      prevFacts: {
+        items: [],
+        events: [],
+        attempts: [],
+        goals: [],
+        connected: metricsFixture().facts.connected,
+      },
+    },
+  )
 }

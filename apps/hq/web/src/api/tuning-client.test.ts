@@ -354,6 +354,39 @@ describe("the fake refuses a tuning state hq would never hold", () => {
     expect((await call()).evaluated).toBe(REPLAY_ITEM_CAP)
   })
 
+  it("a replay judges the incidents started inside its days, oldest first, as hq loads them", async () => {
+    const hq = createFakeHq()
+    const now = Date.parse(hq.state.factoryStatus.now)
+    const incident = (n: number, daysAgo: number): ReplayItem => ({
+      itemId: `item-${n}`,
+      displayId: `FAC-${n}`,
+      title: `Incident ${n}`,
+      cls: "github_issue",
+      at: new Date(now - daysAgo * 86_400_000),
+      attemptsToday: 0,
+      itemAttemptsUsed: 1,
+      itemAttemptLimit: null,
+      merge: null,
+      outcome: "stopped",
+    })
+    // stored out of order; two share an instant, so the display id breaks the tie
+    hq.state.replayItems = [incident(3, 1), incident(2, 1), incident(9, 10), incident(1, 2)]
+    const client = createHqClient({ fetch: hq.fetch })
+    const replay = (days: number) =>
+      client.replayPolicyChange({ changes: [{ path: "attempts.perItem", after: 1 }], days })
+    expect((await replay(7)).evaluated).toBe(3)
+    expect((await replay(30)).evaluated).toBe(4)
+    expect((await replay(30)).rows.map((r) => r.displayId)).toEqual([
+      "FAC-9",
+      "FAC-1",
+      "FAC-2",
+      "FAC-3",
+    ])
+    // a start exactly `days` ago is inside the window, one at the clock is not
+    hq.state.replayItems = [incident(5, 7), incident(6, 0)]
+    expect((await replay(7)).evaluated).toBe(1)
+  })
+
   it("starting a stale proposal reads the stored policy first: an unreadable one is a 500, not a 409", async () => {
     const world = tuningWorldFixture()
     const stale = proposalViewFixture({

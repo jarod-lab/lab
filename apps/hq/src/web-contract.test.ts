@@ -5462,6 +5462,41 @@ describe("createFakeHq answers every Tuning operation with the real wire shapes"
     expect(rows).toHaveLength(1)
     expect(replayRowSchema.safeParse(rows[0]).success).toBe(true)
     expect(moved.f.body).toEqual(moved.r.body)
+    // a second incident whose only fix attempt is ten days old: `days` decides who is replayed
+    const oldAt = new Date("2026-11-07T11:00:00Z")
+    const old = await seedItem(hq.db, {
+      source: "ci_failure",
+      state: "done",
+      title: "An older incident",
+      now: oldAt,
+    })
+    await seedAttempt(hq.db, old.id, { number: 1, now: oldAt, result: "approved" })
+    fake.state.replayItems = [
+      {
+        itemId: old.id,
+        displayId: old.displayId,
+        title: "An older incident",
+        cls: "ci_failure",
+        at: oldAt,
+        attemptsToday: 0,
+        itemAttemptsUsed: 0,
+        itemAttemptLimit: null,
+        merge: null,
+        outcome: "done",
+      },
+      ...fake.state.replayItems,
+    ]
+    for (const [days, evaluated] of [
+      [7, 1],
+      [30, 2],
+    ] as const) {
+      const windowed = await both("POST", "/v1/tuning/replay", {
+        changes: [{ path: "attempts.perDay", after: 5 }],
+        days,
+      })
+      expect((windowed.r.body as { evaluated: number }).evaluated, `days ${days}`).toBe(evaluated)
+      expect(windowed.f.body, `days ${days}`).toEqual(windowed.r.body)
+    }
     const blocked = await both("POST", "/v1/tuning/replay", {
       changes: [{ path: "autonomy.ci_failure", after: "auto_merge" }],
       days: 7,

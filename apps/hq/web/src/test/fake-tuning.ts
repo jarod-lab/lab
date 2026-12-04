@@ -849,9 +849,10 @@ export function tuningRoutes(env: Env) {
     if (broken) return broken
 
     const windowEnd = new Date(state.factoryStatus.now).getTime()
-    const started = (state.replayItems as ReplayItem[]).filter(
-      (i) => i.at.getTime() >= windowEnd - days * DAY_MS && i.at.getTime() < windowEnd,
-    )
+    // hq loads, caps and replays one list: the incidents started in [now - days, now), oldest first
+    const started = (state.replayItems as ReplayItem[])
+      .filter((i) => i.at.getTime() >= windowEnd - days * DAY_MS && i.at.getTime() < windowEnd)
+      .sort((a, b) => a.at.getTime() - b.at.getTime() || (a.displayId < b.displayId ? -1 : 1))
     if (started.length > REPLAY_ITEM_CAP) {
       return appError(400, "BAD_REQUEST", "too many incidents to replay", "Choose fewer days.")
     }
@@ -864,7 +865,7 @@ export function tuningRoutes(env: Env) {
     const verdict = validatePolicy(proposed, { decisions, unlocks })
     const after: PolicyConfig = verdict.ok ? verdict.policy : before
     const report = replayPolicy({
-      items: state.replayItems as ReplayItem[],
+      items: started,
       before,
       after,
       decisions,

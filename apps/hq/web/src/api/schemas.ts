@@ -646,10 +646,11 @@ export const sdlcViewSchema = z.object({
 }) satisfies z.ZodType<SdlcView>
 
 // ---- Tuning (Phase 7) ----------------------------------------------------------------------------
-// The web's mirror of operations/tuning.ts and operations/tuning-proposals.ts (those files import the
-// database, so the browser cannot). The vocabularies come from the same constant modules hq's schemas
-// use, never retyped; the ones that live only in db/schema (a proposal's kind and source, an
-// experiment's window kind, a proposal's decided statuses) are pinned to it by web-contract.test.ts. The contract rows parse hq's replies and the fake's with these.
+// The web's mirror of operations/tuning.ts and operations/tuning-proposals.ts (those files
+// import the database, so the browser cannot). The vocabularies come from the same constant
+// modules hq's schemas use, never retyped; the ones that live only in db/schema (a proposal's
+// kind and source, an experiment's window kind, a proposal's decided statuses) are pinned to it
+// by web-contract.test.ts. The contract rows parse hq's replies and the fake's with these.
 
 export const PROPOSAL_KINDS = ["experiment", "promotion"] as const
 export const PROPOSAL_SOURCES = ["tuner", "earned_autonomy"] as const

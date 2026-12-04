@@ -374,6 +374,16 @@ const sweepReply = z.object({
   ),
 })
 
+const experimentSweepReply = z.object({
+  evaluated: z.number().int(),
+  reverted: z.array(z.string()),
+  kept: z.array(z.string()),
+  awaitingFounder: z.array(z.string()),
+  superseded: z.array(z.string()),
+  revertFailed: z.array(z.string()),
+  demoted: z.array(z.string()),
+})
+
 // ---------------------------------------------------------------------------------------------
 // Intent and designs (apps/hq/src/operations/{intent,designs}.ts). The agent's own zod copies: the
 // agent never imports hq's source, and tests/design/ref.test.ts holds `specFieldsSchema` to hq's.
@@ -609,6 +619,9 @@ export type SweepResult = z.infer<typeof sweepReply>
 const runTunerReply = z.object({ created: z.number().int(), existing: z.number().int() })
 export type RunTunerResult = z.infer<typeof runTunerReply>
 
+/** What hq's `run_experiment_sweep` reports: experiment ids per outcome, and the classes demoted. */
+export type ExperimentSweepResult = z.infer<typeof experimentSweepReply>
+
 /** What `record_signal` takes (a signal never starts work; `manual` is a founder's alone). */
 export interface RecordSignalInput {
   source: SignalSourceName
@@ -807,6 +820,13 @@ export interface HqClient {
   /** The weekly tuner: hq adds pending proposals a founder decides. It never changes policy. */
   runTuner(): Promise<RunTunerResult>
   /**
+   * Runs hq's experiment sweep once: it puts back what a tripped guardrail or a worse measure
+   * ended, expires a widening nobody kept, and demotes an auto-merge class. It names nothing and
+   * hq's own clock and rules decide; it can only narrow, never widen. The key may do this and none
+   * of a founder's decisions.
+   */
+  runExperimentSweep(): Promise<ExperimentSweepResult>
+  /**
    * What hq knows about a repo's readiness: per check its status, source and when it was last
    * probed, and a founder's pending probe request. A repo hq does not know is no row. Only the
    * facts the probe schedule decides on are parsed; the findings and evidence (outside text) are
@@ -1001,6 +1021,7 @@ export function createHqClient(options: HqClientOptions): HqClient {
     getWorkItem: ({ itemId }) => call("GET", `/v1/work-items/${enc(itemId)}`, workItemDetailReply),
     runVerificationSweep: () => call("POST", "/v1/work/verification-sweep", sweepReply, {}),
     runTuner: () => call("POST", "/v1/tuning/proposals/run", runTunerReply, {}),
+    runExperimentSweep: () => call("POST", "/v1/experiments/sweep", experimentSweepReply, {}),
     getReadiness: ({ repo } = {}) => call("GET", `/v1/readiness${query({ repo })}`, readinessReply),
     recordReadinessResults: ({ repo, results }) =>
       call("POST", "/v1/readiness/results", recordReadinessReply, { repo, results }),

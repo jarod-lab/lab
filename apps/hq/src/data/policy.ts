@@ -14,7 +14,12 @@ import type { Database } from "@lab/db"
 import { AppError } from "@lab/errors"
 import { desc, eq, gte, lt, sql } from "drizzle-orm"
 
-import { autonomyPolicies, readinessAttestations, readinessResults } from "../db/schema"
+import {
+  autonomyPolicies,
+  experiments,
+  readinessAttestations,
+  readinessResults,
+} from "../db/schema"
 import {
   ATTEMPT_BOUNDS,
   DEFAULT_AFTER_MINUTES_BOUNDS,
@@ -46,6 +51,7 @@ import type {
 } from "../policy/types"
 import { guardrailLimitInRange, parsePolicyShape, validatePolicy } from "../policy/validate"
 import { classifyChange, isSystemSavePath, valuesEqual } from "../policy/widening"
+import { LIVE_EXPERIMENT_STATUSES } from "../tuning/constants"
 import { auditPolicyRefusal, insertAuditRow, parseCursor } from "./policy-audit"
 import type { Tx } from "./work-items"
 
@@ -312,7 +318,9 @@ export interface SystemSave {
       }
 }
 
-const POLICY_LOCK = sql`select pg_advisory_xact_lock(hashtext('hq.autonomy_policy'))`
+/** The advisory lock every policy save takes first; the race tests name it to hold it. */
+export const POLICY_LOCK_KEY = "hq.autonomy_policy"
+const POLICY_LOCK = sql`select pg_advisory_xact_lock(hashtext(${POLICY_LOCK_KEY}))`
 
 const hasConstraint = (error: unknown, name: string): boolean => {
   for (let e: unknown = error, depth = 0; e && depth < 4; depth += 1) {
@@ -626,7 +634,7 @@ function checkSystemForm(input: SystemSave): { note: string } {
 interface SystemPlan {
   kind: "narrow" | "restore"
   experimentId?: string
-  set: { path: string; current: unknown; value: unknown }[]
+  set: { path: string; current: unknown; value: unknown; applied?: unknown; original?: unknown }[]
 }
 
 function planNarrow(
@@ -721,7 +729,38 @@ async function planRestore(
     if (!valuesEqual(current, applied)) {
       throw refuse(path, `${path} is not what the applied version set`)
     }
-    set.push({ path, current, value: original })
+    set.push({ path, current, value: original, applied, original })
+  }
+
+  // The versions alone cannot tell an experiment's save from any other founder save, so the restore
+  // also needs the live row the sweep says it is ending: the experiment's own status, versions,
+  // paths and stored values. Last, so every refusal above keeps its own message.
+  const [exp] = await tx.select().from(experiments).where(eq(experiments.id, experimentId))
+  if (!exp) throw refuse("system.experimentId", "No experiment has that id")
+  if (!LIVE_EXPERIMENT_STATUSES.some((s) => s === exp.status)) {
+    throw refuse(
+      "system.experimentId",
+      `That experiment is ${exp.status}: only a live one can be restored`,
+    )
+  }
+  if (exp.baseVersion !== fromVersion || exp.appliedVersion !== appliedVersion) {
+    throw refuse(
+      "system.appliedVersion",
+      "The experiment's versions are not the ones named by the restore",
+    )
+  }
+  for (const { path, applied, original } of set) {
+    const change = exp.changes.find((c) => c.path === path)
+    if (!change) throw refuse(path, `${path} is not one of the experiment's paths`)
+    if (!valuesEqual(change.after, applied)) {
+      throw refuse(path, `${path}: the experiment's stored after differs from the applied version`)
+    }
+    if (!valuesEqual(change.before, original)) {
+      throw refuse(
+        path,
+        `${path}: the experiment's stored before differs from the version it restores to`,
+      )
+    }
   }
   return { kind: "restore", experimentId, set }
 }
@@ -734,9 +773,9 @@ async function planRestore(
  * A narrow needs every path in `SYSTEM_SAVE_PATHS`, `classifyChange` saying `narrows` and the current
  * value equal to `before`. A restore needs the policy versions to say that the path was last set by
  * the founder version `appliedVersion` (= `fromVersion + 1`) and not touched since, then sets it
- * back to its value at `fromVersion`. TODO(Task 10): the restore also reads the live `experiments`
- * row (status, base and applied version, paths, each `after`), because versions alone cannot tell an
- * experiment's save from any other founder save; until then nothing may call a restore.
+ * back to its value at `fromVersion`. The restore also reads the live `experiments` row it names
+ * (status, base and applied version, paths, each `before` and `after`), because versions alone cannot
+ * tell an experiment's save from any other founder save: a founder's own newest save is never undone.
  */
 async function saveAsSystem(
   db: Database,

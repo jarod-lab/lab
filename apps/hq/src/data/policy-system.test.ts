@@ -12,14 +12,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createFakeHq } from "../../web/src/test/fake-hq"
 import { autonomyPolicyFixture } from "../../web/src/test/fixtures"
 import { createHqHarness } from "../app.test.helpers"
-import { autonomyPolicies, policyAudit } from "../db/schema"
+import { autonomyPolicies, experiments, policyAudit } from "../db/schema"
 import { SYSTEM_SAVE_PATHS } from "../policy/constants"
 import { DEFAULT_POLICY } from "../policy/defaults"
 import { FOUNDER_DECISIONS } from "../policy/founder-decisions"
 import type { FounderDecisions, PolicyConfig } from "../policy/types"
 import { classifyChange } from "../policy/widening"
+import type { ExperimentStatus } from "../tuning/constants"
 import { createHqTestDb } from "../testing"
+import { startExperiment } from "./experiments"
 import {
+  buildEnforcement,
   listPolicyChanges,
   PolicyRefused,
   policyValueAt,
@@ -101,6 +104,56 @@ async function expectRefused(db: Db, input: SystemSave, message: RegExp, path?: 
   expect(refused.violations[0]?.message).toMatch(message)
   if (path !== undefined) expect(refused.violations[0]?.path).toBe(path)
   expect(await counts(db), "nothing written, nothing audited").toEqual(before)
+}
+
+/**
+ * The live `experiments` row a restore must name (Task 10): its versions and, per path, the value at
+ * `from` as `before` and at `applied` as `after`, as `startExperiment` writes them. Any field can be
+ * overridden to make the row the one thing that differs from the call.
+ */
+async function liveExperiment(
+  db: Db,
+  o: {
+    from: number
+    applied: number
+    paths: string[]
+    id?: string
+    status?: ExperimentStatus
+    baseVersion?: number
+    appliedVersion?: number
+    changes?: Change[]
+  },
+) {
+  const changes =
+    o.changes ??
+    (await Promise.all(
+      o.paths.map(async (path) => ({
+        path,
+        before: (await policyValueAt(db, o.from, path)) ?? null,
+        after: (await policyValueAt(db, o.applied, path)) ?? null,
+      })),
+    ))
+  await db.insert(experiments).values({
+    id: o.id ?? "exp-1",
+    title: "A trial",
+    hypothesis: "A hypothesis",
+    status: o.status ?? "running",
+    scopeClass: null,
+    changes,
+    primaryMetric: "changeFailRate",
+    primaryDirection: "lower",
+    guardrails: [{ id: "changeFailRate", limit: 10 }],
+    windowKind: "items",
+    windowN: 15,
+    autoKeep: true,
+    widening: false,
+    baseVersion: o.baseVersion ?? o.from,
+    appliedVersion: o.appliedVersion ?? o.applied,
+    baseline: {},
+    startedBy: "founder-1",
+    startedAt: T0,
+    createdAt: T0,
+  })
 }
 
 const perDay = (p: PolicyConfig, n: number) => void (p.attempts.perDay = n)
@@ -403,6 +456,12 @@ describe("the system form: restore", () => {
   it("a restore (fromVersion 1, appliedVersion 2, by a founder) of attempts.perDay is accepted when no later version has the path: created_by 'system:tuning', detail.experimentId set, the new version's diff is exactly that path", async () => {
     const test = await trial()
     try {
+      await liveExperiment(test.db, {
+        from: 1,
+        applied: 2,
+        paths: ["attempts.perDay"],
+        id: "exp-7",
+      })
       const saved = await savePolicy(
         test.db,
         restoreInput({ from: 1, applied: 2, paths: ["attempts.perDay"], experimentId: "exp-7" }),
@@ -441,6 +500,11 @@ describe("the system form: restore", () => {
         perDay(p, 20)
         perItem(p, 2)
       })
+      await liveExperiment(test.db, {
+        from: 0,
+        applied: 1,
+        paths: ["attempts.perDay", "attempts.perItem"],
+      })
       const saved = await savePolicy(
         test.db,
         restoreInput({ from: 0, applied: 1, paths: ["attempts.perDay", "attempts.perItem"] }),
@@ -457,6 +521,7 @@ describe("the system form: restore", () => {
   it("a restore is refused (PolicyRefused, no version) when a founder changed the path at version 3, or changed it and back (3, 4)", async () => {
     const test = await trial()
     try {
+      await liveExperiment(test.db, { from: 1, applied: 2, paths: ["attempts.perDay"] })
       await founder(test.db, (p) => perDay(p, 30), { by: "founder-3" }) // v3
       await expectRefused(
         test.db,
@@ -504,6 +569,7 @@ describe("the system form: restore", () => {
   it("a restore is refused when a stored non-object version and a founder's repair came after the trial, even when the repair sets the trial's value again (only the history refuses it)", async () => {
     const test = await trial() // v1 perItem 2, v2 perDay 40 -> 20 (the applied version)
     try {
+      await liveExperiment(test.db, { from: 1, applied: 2, paths: ["attempts.perDay"] })
       await corruptThenRepair(test.db, 20) // v3 a stored string, v4 the repair: perDay 20 again
       const read = await readPolicy(test.db)
       expect(read.version).toBe(4)
@@ -523,6 +589,7 @@ describe("the system form: restore", () => {
   it("the same sequence with a repair to a different value, and with a stored number, is refused too", async () => {
     const test = await trial()
     try {
+      await liveExperiment(test.db, { from: 1, applied: 2, paths: ["attempts.perDay"] })
       await corruptThenRepair(test.db, 30)
       await expectRefused(
         test.db,
@@ -535,6 +602,7 @@ describe("the system form: restore", () => {
     }
     const other = await trial()
     try {
+      await liveExperiment(other.db, { from: 1, applied: 2, paths: ["attempts.perDay"] })
       await corruptThenRepair(other.db, 20, 42)
       await expectRefused(
         other.db,
@@ -551,6 +619,7 @@ describe("the system form: restore", () => {
     try {
       await founder(test.db, (p) => perDay(p, 100)) // v1 the founder's base
       await founder(test.db, (p) => perDay(p, 60)) // v2 the trial
+      await liveExperiment(test.db, { from: 1, applied: 2, paths: ["attempts.perDay"] })
       await founder(test.db, (p) => perDay(p, 30)) // v3 a founder narrows further
       await expectRefused(
         test.db,
@@ -564,16 +633,155 @@ describe("the system form: restore", () => {
   })
 
   // The versions alone cannot tell a trial's version from any other founder save, so a restore that
-  // names a founder's own newest save of a candidate path is not refused by them. Task 10 closes it
-  // with the live `experiments` row (status, base and applied version, paths, each `after`); nothing
-  // calls a restore before that, and its mutant must make this test fail.
-  it.todo(
-    "a restore that no experiment made (the newest founder save of the path, no experiments row) is refused: Task 10's experiments-row check",
-  )
+  // names a founder's own newest save of a candidate path is refused by the live `experiments` row
+  // (status, base and applied version, paths, each `after`) and by nothing else. Task 10's row-check
+  // mutant must make this test fail, and so must the history-check mutant (its last case).
+  it("a restore naming a founder's own Runner save that no experiment made is refused: a founder narrows attempts.perDay 60 to 40 as version 9, then restore { fromVersion 8, appliedVersion 9, paths attempts.perDay } under an unknown experimentId, under a live experiment on another path and under a live experiment whose versions are 3 and 4 each throws PolicyRefused and writes no version (the attack)", async () => {
+    const test = await createHqTestDb()
+    try {
+      for (let n = 1; n <= 7; n += 1) await founder(test.db, (p) => perItem(p, n % 2 === 0 ? 3 : 2))
+      await founder(test.db, (p) => perDay(p, 60)) // v8 the founder's own save
+      await founder(test.db, (p) => perDay(p, 40)) // v9 the founder narrows 60 to 40
+      expect((await readPolicy(test.db)).version).toBe(9)
+      const attack = (experimentId: string) =>
+        restoreInput({ from: 8, applied: 9, paths: ["attempts.perDay"], experimentId })
+      const stands = async () => {
+        const now = await readPolicy(test.db)
+        expect([now.version, now.policy.attempts.perDay]).toEqual([9, 40])
+      }
+
+      // an experiment that does not exist
+      await expectRefused(test.db, attack("exp-unknown"), /no experiment has that id/i)
+      await stands()
+      // a live experiment, but on another path (its versions even line up)
+      await liveExperiment(test.db, {
+        from: 8,
+        applied: 9,
+        paths: ["attempts.perItem"],
+        id: "exp-other-path",
+      })
+      await expectRefused(test.db, attack("exp-other-path"), /not one of the experiment's paths/)
+      await stands()
+      // a live experiment on the path, but a different pair of versions
+      await liveExperiment(test.db, {
+        from: 8,
+        applied: 9,
+        paths: ["attempts.perDay"],
+        id: "exp-old-versions",
+        baseVersion: 3,
+        appliedVersion: 4,
+      })
+      await expectRefused(test.db, attack("exp-old-versions"), /not the ones named/)
+      await stands()
+
+      // the history alone: a real trial widened the path at version 8 and a founder narrowed it at 9
+      // and widened it again at 10, so the current value is the trial's own again
+      await liveExperiment(test.db, {
+        from: 7,
+        applied: 8,
+        paths: ["attempts.perDay"],
+        id: "exp-real",
+      })
+      await founder(test.db, (p) => perDay(p, 60)) // v10
+      const read = await readPolicy(test.db)
+      expect(read.policy.attempts.perDay).toBe(60) // equals what the trial set
+      await expectRefused(
+        test.db,
+        restoreInput({ from: 7, applied: 8, paths: ["attempts.perDay"], experimentId: "exp-real" }),
+        /changed again in version 9/,
+      )
+      expect((await readPolicy(test.db)).version).toBe(10)
+    } finally {
+      await test.close()
+    }
+  })
+
+  it("a restore whose experiment row is terminal (kept, reverted, superseded), whose base_version or applied_version differs from the call, whose changes lack the path, or whose stored after or before differs is refused, and the row startExperiment made with the matching versions is accepted", async () => {
+    const test = await createHqTestDb()
+    try {
+      await founder(test.db, (p) => perItem(p, 2)) // v1
+      const { experimentId, policyVersion } = await startExperiment(test.db, {
+        founderId: "founder-1",
+        draft: {
+          title: "A trial",
+          hypothesis: "A hypothesis",
+          changes: [{ path: "attempts.perDay", after: 20 }],
+          primaryMetric: "changeFailRate",
+          guardrails: [{ id: "changeFailRate" }],
+          window: { kind: "items", n: 15 },
+        },
+        now: at(10),
+        decisions: FOUNDER_DECISIONS,
+        enforcement: buildEnforcement(false),
+      })
+      expect(policyVersion).toBe(2)
+      const call = () =>
+        restoreInput({ from: 1, applied: 2, paths: ["attempts.perDay"], experimentId })
+      const [original] = await test.db.select().from(experiments)
+      if (!original) throw new Error("no experiment row")
+      const patch = (set: Partial<typeof experiments.$inferInsert>) =>
+        test.db.update(experiments).set(set).where(eq(experiments.id, experimentId))
+      const restoreRow = () =>
+        patch({
+          status: original.status,
+          baseVersion: original.baseVersion,
+          appliedVersion: original.appliedVersion,
+          changes: original.changes,
+        })
+
+      for (const status of ["kept", "reverted", "superseded"] as const) {
+        await patch({ status })
+        await expectRefused(test.db, call(), /only a live one/)
+        await restoreRow()
+      }
+      await patch({ baseVersion: 0 })
+      await expectRefused(test.db, call(), /not the ones named/)
+      await restoreRow()
+      await patch({ appliedVersion: 3 })
+      await expectRefused(test.db, call(), /not the ones named/)
+      await restoreRow()
+      await patch({ changes: [{ path: "attempts.perItem", before: 3, after: 2 }] })
+      await expectRefused(test.db, call(), /not one of the experiment's paths/)
+      await restoreRow()
+      await patch({ changes: [{ path: "attempts.perDay", before: 40, after: 25 }] })
+      await expectRefused(test.db, call(), /stored after differs/)
+      await restoreRow()
+      await patch({ changes: [{ path: "attempts.perDay", before: 30, after: 20 }] })
+      await expectRefused(test.db, call(), /stored before differs/)
+      await restoreRow()
+
+      // every live status is restorable: a restore with the row patched to each is ACCEPTED (and its
+      // transaction rolled back, so the next status meets the same policy), so a check narrowed to
+      // "running" or to "running or awaiting" would refuse one of them and fail here
+      const ROLLBACK = new Error("roll the accepted restore back")
+      for (const status of ["running", "awaiting_founder", "revert_failed"] as const) {
+        await patch({ status })
+        let accepted: { version: number; changes: unknown } | null = null
+        await expect(
+          test.db.transaction(async (tx) => {
+            accepted = await savePolicy(test.db, { ...call(), tx })
+            throw ROLLBACK
+          }),
+        ).rejects.toBe(ROLLBACK)
+        expect(accepted, status).toMatchObject({
+          version: 3,
+          changes: [{ path: "attempts.perDay", before: 20, after: 40 }],
+        })
+        expect((await readPolicy(test.db)).version, status).toBe(2) // nothing was left behind
+        await restoreRow()
+      }
+      // and the row the real start made, as it stands, is accepted for good
+      const saved = await savePolicy(test.db, call())
+      expect(saved.changes).toEqual([{ path: "attempts.perDay", before: 20, after: 40 }])
+    } finally {
+      await test.close()
+    }
+  })
 
   it("a founder's later edit of the path makes the restore refuse, and a founder's edit of ANOTHER path does not", async () => {
     const test = await trial()
     try {
+      await liveExperiment(test.db, { from: 1, applied: 2, paths: ["attempts.perDay"] })
       await founder(test.db, (p) => perItem(p, 4), { by: "founder-3" }) // v3: another path
       const saved = await savePolicy(
         test.db,
@@ -682,6 +890,7 @@ describe("the system form: restore", () => {
     try {
       await founder(test.db, (p) => (p.autonomy.sentry = "open_pr")) // v1 base: sentry at the ceiling
       await founder(test.db, (p) => (p.autonomy.sentry = "observe")) // v2 the trial narrowed it
+      await liveExperiment(test.db, { from: 1, applied: 2, paths: ["autonomy.sentry"] })
       const lowered: FounderDecisions = {
         ...structuredClone(FOUNDER_DECISIONS),
         levelCeiling: { ...FOUNDER_DECISIONS.levelCeiling, sentry: "observe" },
@@ -812,10 +1021,16 @@ describe("every system version changes exactly what it names (50 seeded random s
           rnd() < 0.8 && newest ? newest.version : 1 + Math.floor(rnd() * current.version)
         const paths =
           rnd() < 0.5 && candidates.length > 0 ? candidates.slice(0, 3) : [pick(SYSTEM_SAVE_PATHS)]
+        // the live row of the trial this restore says it ends, as startExperiment would have made it
+        const experimentId = `exp-${sequence}-${step}`
+        await liveExperiment(test.db, { from: applied - 1, applied, paths, id: experimentId })
         const e = await caught(
           savePolicy(
             test.db,
-            restoreInput({ from: applied - 1, applied, paths }, { now: at(sequence) }),
+            restoreInput(
+              { from: applied - 1, applied, paths, experimentId },
+              { now: at(sequence) },
+            ),
           ),
         )
         if (e === null) {
@@ -1003,6 +1218,11 @@ describe("only the sweep builds a system save", () => {
     // the scan reads the tree: a path change that emptied it must not pass
     expect(files.length).toBeGreaterThan(100)
     expect(files.some((f) => f.endsWith("data/policy.ts"))).toBe(true)
+    // the scan sees the one file it allows: were the sweep's file renamed or moved, this fails
+    // instead of the allowed set quietly naming nothing
+    expect(
+      BUILDS_SYSTEM_SAVE.test(readFileSync(join(root, "data/experiment-sweep.ts"), "utf8")),
+    ).toBe(true)
     const offenders = files
       .filter((f) => BUILDS_SYSTEM_SAVE.test(readFileSync(f, "utf8")))
       .map((f) => f.replace(`${root}`, "").replace(/^\/?/, ""))

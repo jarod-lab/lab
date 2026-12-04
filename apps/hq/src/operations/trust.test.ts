@@ -190,7 +190,7 @@ describe("the trust rule (real Postgres via PGlite)", () => {
     expect(await mayUseHq(hq.db, keyOf(stranger.orgId))).toBe(false)
   })
 
-  it("the thirteen agent operations of the pipeline need no person-only action, and a stranger's key cannot call them", async () => {
+  it("the fourteen agent operations of the pipeline need no person-only action, and a stranger's key cannot call them", async () => {
     const names = [
       "record_signal",
       "list_work_items",
@@ -205,6 +205,7 @@ describe("the trust rule (real Postgres via PGlite)", () => {
       "set_contract",
       "ask_question",
       "run_verification_sweep",
+      "run_experiment_sweep",
     ]
     const ops = createHqOperations({ db: hq.db, now: hq.now }).filter((o) => names.includes(o.name))
     expect(ops.map((o) => o.name).sort()).toEqual([...names].sort())
@@ -223,10 +224,45 @@ describe("the trust rule (real Postgres via PGlite)", () => {
     for (const [method, path, body] of [
       ["GET", "/v1/work/board", undefined],
       ["POST", "/v1/work/verification-sweep", {}],
+      ["POST", "/v1/experiments/sweep", {}],
     ] as const) {
       const res = await hq.call(outsider, method, path, body)
       expect(res.status, path).toBe(403)
     }
+  })
+
+  it("run_experiment_sweep needs hq_run:update: a founder's key without it is FORBIDDEN, and nothing is written", async () => {
+    const before = {
+      experiments: (await hq.db.select().from(experiments)).length,
+      events: (await hq.db.select().from(experimentEvents)).length,
+    }
+    const without: Record<string, string[]>[] = [
+      { hq_run: ["read"] },
+      { hq_run: ["read", "create"] },
+      { hq_entry: ["read", "update"] },
+    ]
+    for (const permissions of without) {
+      const res = await hq.call(
+        await key(founder, permissions),
+        "POST",
+        "/v1/experiments/sweep",
+        {},
+      )
+      expect(res.status, JSON.stringify(permissions)).toBe(403)
+      expect(res.body.error.code).toBe("FORBIDDEN")
+    }
+    expect({
+      experiments: (await hq.db.select().from(experiments)).length,
+      events: (await hq.db.select().from(experimentEvents)).length,
+    }).toEqual(before)
+    // the same key with it is 200
+    const allowed = await hq.call(
+      await key(founder, { hq_run: ["update"] }),
+      "POST",
+      "/v1/experiments/sweep",
+      {},
+    )
+    expect(allowed.status).toBe(200)
   })
 
   describe("the eight founder operations of the pipeline", () => {

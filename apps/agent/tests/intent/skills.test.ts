@@ -162,6 +162,7 @@ describe("pickup", () => {
       "nightly-digest.ts",
       "readiness-probes.ts",
       "tuner.ts",
+      "tuning-sweep.ts",
       "work-sweep.ts",
     ])
     expect(readdirSync(join(AGENT, "lib/intent")).sort()).toEqual(["drafters.ts"])

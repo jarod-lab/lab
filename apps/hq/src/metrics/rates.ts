@@ -246,13 +246,17 @@ export function computeRateMetrics(
   // Cost per resolved item.
   let units = 0
   let noRun = 0
+  let costed = 0
   let estimated = 0
   for (const a of f.attempts) {
     if (!res.ids.has(a.itemId)) continue
     // An attempt that started at or after `to` is not read (as in the time metrics).
     if (a.startedAt !== null && a.startedAt.getTime() >= window.to.getTime()) continue
     if (a.costUnits === null) noRun++
-    else units += a.costUnits
+    else {
+      units += a.costUnits
+      costed++
+    }
     if (a.costEstimated) estimated++
   }
   const costNote =
@@ -261,8 +265,12 @@ export function computeRateMetrics(
       ? `; ${plural(estimated, "figure is an estimate", "figures are estimates")}`
       : "")
   const costPerResolved =
-    res.ids.size === 0
-      ? { ...noData(), estimated: false }
+    res.ids.size === 0 || costed === 0
+      ? {
+          ...noData(),
+          ...(noRun > 0 ? { note: costNote } : {}),
+          estimated: false,
+        }
       : {
           ...valueOf(unitsToUsd(units) / res.ids.size, res.ids.size, 2, costNote),
           estimated: estimated > 0,

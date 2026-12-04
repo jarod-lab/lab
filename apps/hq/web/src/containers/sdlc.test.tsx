@@ -103,6 +103,30 @@ describe("the SDLC screen", () => {
     expect(hq.sent.filter((s) => s.method !== "GET")).toEqual([])
   })
 
+  it("while the read is pending it says Loading and the range can still be chosen", async () => {
+    const hq = createFakeHq()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const slow: FakeHq = {
+      ...hq,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (urlOf(input).startsWith(SDLC)) await gate
+        return hq.fetch(input, init)
+      }) as typeof fetch,
+    }
+    const app = await renderApp({ path: "/app/sdlc", hq: slow })
+    expect(await app.findByText("Loading the SDLC metrics")).toBeTruthy()
+    expect(app.getByRole("heading", { level: 1, name: "SDLC" })).toBeTruthy()
+    const links = within(app.getByRole("navigation", { name: "Range" })).getAllByRole("link")
+    expect(links.map((l) => l.textContent)).toEqual(["24 h", "7 d", "30 d"])
+    expect(app.queryByText("Change failure rate")).toBeNull()
+    release()
+    expect(await app.findByText("Change failure rate")).toBeTruthy()
+    expect(app.queryByText("Loading the SDLC metrics")).toBeNull()
+  })
+
   it("loading, then an error with Retry that reads again", async () => {
     const hq = createFakeHq()
     const app = await renderApp({ path: "/app/sdlc", hq: failingOnce(hq) })

@@ -1,18 +1,27 @@
 // scripts/seed-tuning.mjs against hq's real app on PGlite: the seed writes through /v1 only, hq
 // computes the metrics from what it recorded, a second run is a no-op, and the SDLC view over the
 // seeded database parses with the web's schema.
+import { spawnSync } from "node:child_process"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import {
+  HQ_DEPLOY_GRACE_MINUTES,
+  HQ_VERIFY_WINDOW_HOURS,
+  SETTLED_AFTER_MINUTES,
   seedTuning,
   TUNING_ISSUES,
   TUNING_ITEMS,
   type TuningSeedResult,
 } from "../scripts/seed-tuning.mjs"
+import { DEPLOY_GRACE_MINUTES, VERIFY_WINDOW_HOURS } from "./work/constants"
 import { sdlcViewSchema } from "../web/src/api/schemas"
 import { createHqHarness } from "./app.test.helpers"
 
 const BASE = "http://localhost:3100"
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "seed-tuning.mjs")
 type Harness = Awaited<ReturnType<typeof createHqHarness>>
 
 /** A movable clock: after `set`, hq's time is that time plus the real time since. */
@@ -98,5 +107,21 @@ describe("seed-tuning.mjs", () => {
     await expect(
       seedTuning({ baseUrl: "https://hq.example.com", cookie, fetch: appFetch(hq) }),
     ).rejects.toThrow(/not this machine/)
+  })
+
+  it("its copies of hq's grace and verification window are hq's, and the settle time covers both", () => {
+    expect(HQ_DEPLOY_GRACE_MINUTES).toBe(DEPLOY_GRACE_MINUTES)
+    expect(HQ_VERIFY_WINDOW_HOURS).toBe(VERIFY_WINDOW_HOURS)
+    expect(SETTLED_AFTER_MINUTES).toBeGreaterThan(DEPLOY_GRACE_MINUTES + VERIFY_WINDOW_HOURS * 60)
+  })
+
+  it("the CLI refuses a clock url that is not this machine unless --allow-remote", () => {
+    const res = spawnSync(
+      process.execPath,
+      [SCRIPT, BASE, "/dev/null", "--clock-url", "https://hq.example.com/__clock"],
+      { encoding: "utf8", timeout: 15_000 },
+    )
+    expect(res.status).toBe(2)
+    expect(res.stderr).toContain("is not this machine")
   })
 })

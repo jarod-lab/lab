@@ -15,6 +15,11 @@ export interface TuningItem {
 }
 /** The extra items, spread over the last six days. */
 export const TUNING_ITEMS: readonly TuningItem[]
+/** Copies of the hq constants the settle time derives from. */
+export const HQ_DEPLOY_GRACE_MINUTES: number
+export const HQ_VERIFY_WINDOW_HOURS: number
+/** Minutes after a merge by which the verification sweep finishes the item. */
+export const SETTLED_AFTER_MINUTES: number
 /** The issue numbers of the extra items (seed-work.mjs uses 101 to 110). */
 export const TUNING_ISSUES: readonly number[]
 

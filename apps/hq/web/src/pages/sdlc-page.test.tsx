@@ -96,7 +96,8 @@ describe("SdlcPage", () => {
 
   it("the stage bars are progress elements, one per stage, and Deploy is Not connected", async () => {
     const { container, getAllByText } = await page(sdlcFixture("7d"))
-    const bars = container.querySelectorAll("progress")
+    const stages = container.querySelector("#stages")?.closest("section") as HTMLElement
+    const bars = stages.querySelectorAll("progress")
     expect(bars).toHaveLength(4)
     for (const bar of bars)
       expect(bar.getAttribute("aria-label")).toMatch(/Triage|Plan|Attempt|Review/)
@@ -109,22 +110,44 @@ describe("SdlcPage", () => {
   it("the chart has one bar per bucket and a table with the same counts", async () => {
     const view = sdlcFixture("7d")
     const { container, getByRole } = await page(view)
-    const bars = container.querySelectorAll("svg g[aria-label]")
-    expect(bars).toHaveLength(view.series.length)
+    const columns = [...container.querySelectorAll("[data-bucket]")] as HTMLElement[]
+    expect(columns).toHaveLength(view.series.length)
     // A bar is drawn only where something was resolved, and its height follows the count.
     const drawn = [...container.querySelectorAll("svg rect.fill-primary")]
     expect(drawn).toHaveLength(view.series.filter((b) => b.count > 0).length)
     const tallest = Math.max(...view.series.map((b) => b.count))
-    for (const rect of drawn) {
-      const label = rect.closest("[aria-label]")?.getAttribute("aria-label") ?? ""
-      const count = Number(/: (\d+) resolved/.exec(label)?.[1])
-      expect(Number(rect.getAttribute("height"))).toBeCloseTo((count / tallest) * 96, 5)
-    }
+    view.series.forEach((bucket, i) => {
+      const column = columns[i] as HTMLElement
+      const rect = column.querySelector("rect.fill-primary")
+      if (bucket.count === 0) expect(rect).toBeNull()
+      else
+        expect(Number(rect?.getAttribute("height"))).toBeCloseTo((bucket.count / tallest) * 100, 5)
+      // The value above the bar and the label below it are visible text (the svg is decoration).
+      const [count, label] = [...column.querySelectorAll("span")]
+      expect(count?.textContent).toBe(String(bucket.count))
+      expect(label?.textContent).toBe(bucket.label)
+    })
+    expect(container.querySelector("svg[aria-label]")).toBeNull()
+    expect(columns[0]?.parentElement?.getAttribute("aria-hidden")).toBe("true")
     const table = getByRole("table", { name: /Items resolved per day/ })
     const rows = within(table).getAllByRole("row").slice(1)
     expect(rows.map((r) => r.textContent)).toEqual(view.series.map((b) => `${b.label}${b.count}`))
-    const labels = [...bars].map((b) => b.getAttribute("aria-label"))
-    expect(labels).toEqual(view.series.map((b) => `${b.label}: ${b.count} resolved`))
+  })
+
+  it("the 24 h chart labels every 6th bucket on a phone and every 3rd from sm, counts only where there are some", async () => {
+    const view = sdlcFixture("24h")
+    const { container } = await page(view)
+    const columns = [...container.querySelectorAll("[data-bucket]")] as HTMLElement[]
+    expect(columns).toHaveLength(24)
+    columns.forEach((column, i) => {
+      const [count, label] = [...column.querySelectorAll("span")] as HTMLElement[]
+      const bucket = view.series[i]
+      expect(count?.textContent).toBe(bucket && bucket.count > 0 ? String(bucket.count) : "")
+      expect(label?.textContent).toBe(i % 3 === 0 ? bucket?.label : "")
+      if (i % 3 === 0) {
+        expect(label?.className.includes("invisible")).toBe(i % 6 !== 0)
+      }
+    })
   })
 
   it("the 24 h chart is per hour", async () => {

@@ -6,7 +6,10 @@
 //
 // TIMES. hq stamps every row with its own clock, so the spread over days and the minutes in each
 // stage exist only on a stack whose clock the script may set: pass `--clock-url <url>` (the script
-// POSTs `{ "set": "<iso>" }` before each step; the e2e harness answers it) or, from code, `setClock`.
+// POSTs `{ "set": "<iso>" }` before each step) or, from code, `setClock`. hq itself has no such
+// endpoint and never will: what answers it is a throwaway proof server that wraps hq's app with a
+// settable `now` (the screen proof of Task 6 used one; the test of this script moves its own
+// harness clock). The url must name this machine unless `--allow-remote` is passed.
 // Without one the script writes the same rows at hq's real time, so every duration reads 0 minutes
 // and every item resolves today. The clock is set back to real time when the extras are done, and
 // the base board is seeded then.
@@ -20,7 +23,7 @@
 // in this file (the times are the real, small times of a seeded run; the merge is backdated so the
 // verification sweep can finish the items).
 //
-// Work history can never be deleted, so a wrong base url would leave about 60 rows in a real
+// Work history can never be deleted, so a wrong base url would leave well over 100 rows in a real
 // organization: the script refuses a base url that is not this machine (localhost, a *.localhost
 // name, 127.0.0.0/8 or ::1) unless `--allow-remote` is passed.
 //
@@ -147,8 +150,11 @@ export const TUNING_ITEMS = [
 export const TUNING_ISSUES = TUNING_ITEMS.map((item) => item.issue)
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
-/** The grace and the verification window after a merge (apps/hq/src/work/constants.ts), plus slack. */
-const SETTLED_AFTER_MINUTES = 15 + 6 * 60 + 15
+/** The grace and the verification window after a merge, plus 15 minutes of slack. */
+/** Copies of apps/hq/src/work/constants.ts (a .mjs cannot import it); seed-tuning.test.ts pins them. */
+export const HQ_DEPLOY_GRACE_MINUTES = 15
+export const HQ_VERIFY_WINDOW_HOURS = 6
+export const SETTLED_AFTER_MINUTES = HQ_DEPLOY_GRACE_MINUTES + HQ_VERIFY_WINDOW_HOURS * 60 + 15
 const SHA = (seed) => seed.toString(16).padStart(40, "b")
 
 export async function seedTuning({
@@ -163,7 +169,7 @@ export async function seedTuning({
   if (!allowRemote && !isLoopback(baseUrl)) {
     throw new Error(
       `${base.origin} is not this machine. Work history can never be deleted, so seeding a real ` +
-        "organization would leave about 70 rows in it for good. Pass --allow-remote if you mean it.",
+        "organization would leave well over 100 rows in it for good. Pass --allow-remote if you mean it.",
     )
   }
   const origin = base.origin
@@ -347,6 +353,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!baseUrl || !cookieFile) {
     process.stderr.write(
       "usage: node scripts/seed-tuning.mjs <baseUrl> <cookieFile> [owner/name] [--clock-url <url>] [--allow-remote]\n",
+    )
+    process.exit(2)
+  }
+  if (clockUrl && !allowRemote && !isLoopback(clockUrl)) {
+    process.stderr.write(
+      `${new URL(clockUrl).origin} is not this machine: a clock url is set on a stack you own. Pass --allow-remote if you mean it.\n`,
     )
     process.exit(2)
   }

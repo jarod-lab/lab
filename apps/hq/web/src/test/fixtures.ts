@@ -1798,7 +1798,11 @@ export function mockDesignFilesFixture(): Record<string, Record<number, string |
 // number from the mock.
 
 /** The facts of one period as `loadFacts` selects them: items created in it or with an event in it. */
-function factsOf(facts: SdlcFacts, window: { from: Date; to: Date }): SdlcFacts {
+function factsOf(
+  facts: SdlcFacts,
+  window: { from: Date; to: Date },
+  goals: SdlcFacts["goals"] = [],
+): SdlcFacts {
   const inWindow = (d: Date) => d >= window.from && d < window.to
   const ids = new Set(
     facts.items
@@ -1815,15 +1819,48 @@ function factsOf(facts: SdlcFacts, window: { from: Date; to: Date }): SdlcFacts 
     attempts: facts.attempts.filter(
       (a) => ids.has(a.itemId) && (a.startedAt ?? a.finishedAt ?? window.from) < window.to,
     ),
-    goals: [],
+    goals,
     connected: facts.connected,
   }
 }
 
-export function sdlcFixture(range: SdlcRange = "7d"): SdlcView {
+/** The one active goal of the fixture: what the contract test creates as real rows. */
+export const SDLC_GOAL = {
+  name: "Onboarding activation",
+  label: "Activation within 7 days",
+  unit: "%",
+  baseline: 38,
+  target: 50,
+  current: 41,
+}
+
+/** The goal as `list_goals` serves it; `id` is the real row's in the contract test. */
+function sdlcGoalFixture(id: string): GoalView {
+  return {
+    id,
+    name: SDLC_GOAL.name,
+    metric: {
+      label: SDLC_GOAL.label,
+      unit: SDLC_GOAL.unit,
+      baseline: SDLC_GOAL.baseline,
+      target: SDLC_GOAL.target,
+      source: "founder",
+      current: SDLC_GOAL.current,
+      currentAt: "2026-11-17T12:00:00.000Z",
+    },
+    state: "active",
+    progressPct: 25,
+    specs: [],
+    items: { linked: 0, done: 0, inFlight: 0 },
+    createdAt: "2026-11-17T12:00:00.000Z",
+    updatedAt: "2026-11-17T12:00:00.000Z",
+  }
+}
+
+export function sdlcFixture(range: SdlcRange = "7d", goalId = "goal-1"): SdlcView {
   const { facts, now } = metricsFixture()
   const bounds = rangeBounds(range, now)
-  return computeSdlc(factsOf(facts, bounds), {
+  return computeSdlc(factsOf(facts, bounds, [sdlcGoalFixture(goalId)]), {
     range,
     now,
     guardrails: DEFAULT_GUARDRAILS,

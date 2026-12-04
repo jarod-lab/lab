@@ -95,6 +95,7 @@ import {
   policyFixture,
   proposalFixture,
   readinessFixture,
+  SDLC_GOAL,
   sdlcByRangeFixture,
   sdlcFixture,
   specsFixture,
@@ -1002,6 +1003,7 @@ describe("the fake answers get_sdlc as hq does", () => {
   let hq: Awaited<ReturnType<typeof createHqHarness>>
   const cookies = {} as Record<Caller, string>
   const fetchAs = (as: Caller, path: string) => harnessFetch(hq.app, cookies[as])(`${BASE}${path}`)
+  let goalId = ""
   const get = (path: string, status: number, code: string | null, schema?: z.ZodType): Step => ({
     method: "GET",
     path: () => path,
@@ -1046,10 +1048,28 @@ describe("the fake answers get_sdlc as hq does", () => {
       founderEmails: ["founder@example.com"],
       now: () => metricsFixture().now,
     })
-    cookies.founder = (await hq.signUp("founder@example.com")).cookie
+    const founder = await hq.signUp("founder@example.com")
+    cookies.founder = founder.cookie
     cookies["non-founder"] = (await hq.signUp("someone@example.com")).cookie
     cookies["signed-out"] = ""
     await seedSdlcFixture(hq.db)
+    // One active goal, so GoalView's shape is compared too (its id is the real row's).
+    goalId = (
+      await createGoal(hq.db, {
+        name: SDLC_GOAL.name,
+        metric: {
+          source: "founder",
+          label: SDLC_GOAL.label,
+          unit: SDLC_GOAL.unit,
+          baseline: SDLC_GOAL.baseline,
+          target: SDLC_GOAL.target,
+        },
+        state: "active",
+        currentValue: SDLC_GOAL.current,
+        founderId: founder.userId,
+        now: metricsFixture().now,
+      })
+    ).goalId
   })
   afterAll(async () => {
     await hq.close()
@@ -1108,8 +1128,10 @@ describe("the fake answers get_sdlc as hq does", () => {
       const body = await res.json()
       expect(sdlcViewSchemaWeb.safeParse(body).success).toBe(true)
       expect(sdlcStrict.safeParse(body).success).toBe(true)
-      expect(sdlcFixture(range)).toEqual(body)
+      expect(sdlcFixture(range, goalId)).toEqual(body)
       expect(sdlcStrict.safeParse(sdlcFixture(range)).success).toBe(true)
+      // the goal is in the body, so GoalView's own shape was compared too
+      expect((body as { goals: unknown[] }).goals).toHaveLength(1)
     },
   )
 

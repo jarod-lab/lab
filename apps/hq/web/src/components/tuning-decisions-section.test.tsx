@@ -145,6 +145,39 @@ describe("TuningDecisionsSection", () => {
     }
   })
 
+  it("a widening whose guardrails are only on watch still says they held", async () => {
+    const view = await renderInRouter(
+      <TuningDecisionsSection
+        {...props({
+          experiments: [
+            widening({
+              guardrails: [
+                { id: "changeFailRate", text: "Change failure rate under 10%", state: "watch" },
+              ],
+            }),
+          ],
+          proposals: [],
+        })}
+      />,
+    )
+    expect(view.getByRole("article", { name: /keep or revert/ }).textContent).toContain(
+      "Trial finished, guardrails held, this widens what agents may do without you",
+    )
+  })
+
+  it("a promotion blocked by readiness is held with the readiness line", async () => {
+    const view = await renderInRouter(
+      <TuningDecisionsSection
+        {...props({ experiments: [], ladder: [ladderRow({ blockedBy: "readiness" })] })}
+      />,
+    )
+    expect(
+      (view.getByRole("button", { name: "Approve promotion" }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(view.container.textContent).toContain("Waiting for the repo's readiness checks")
+    expect(view.container.textContent).not.toContain("Waiting for a founder decision")
+  })
+
   it("holds a blocked promotion and says when levels are only recorded", async () => {
     const view = await renderInRouter(
       <TuningDecisionsSection

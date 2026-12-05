@@ -248,6 +248,7 @@ describe("Approvals: tuning decisions", () => {
       expect(within(region).queryByRole("article", { name: /earned autonomy/ })).toBeNull(),
     )
     expect(posts(hq)).toHaveLength(1)
+    expect(posts(hq)[0]?.path).toBe("/v1/tuning/proposals/proposal-promo-1/decision")
     expect(posts(hq)[0]?.body).toMatchObject({ decision: "decline" })
   })
 

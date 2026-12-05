@@ -11,6 +11,7 @@ import {
   factoryStatusFixture,
   needsYouFixture,
   promotionProposalFixture,
+  proposalViewFixture,
   proposalFixture,
   tuningWorldFixture,
   workBoardFixture,
@@ -25,7 +26,12 @@ const posts = (hq: FakeHq) => hq.sent.filter((s) => s.method !== "GET")
 const navApprovals = (app: App) =>
   within(app.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: /Approvals/ })
 
-/** The tuning world with its one experiment waiting for a founder and a promotion pending. */
+const HOSTILE = '<img src=x onerror="alert(1)">'
+
+/**
+ * The tuning world with its one experiment waiting for a founder (a widening one: attempts per day
+ * 40 to 50, every guardrail held) and a promotion pending, with outside text in the promotion.
+ */
 function waiting(): ReturnType<typeof tuningWorldFixture> {
   const world = tuningWorldFixture()
   const tuning: TuningView = {
@@ -37,11 +43,37 @@ function waiting(): ReturnType<typeof tuningWorldFixture> {
         tone: "attention",
         awaitingFounder: true,
         widening: true,
+        changeText: "attempts.perDay 40 to 50",
+        guardrails: [
+          { id: "changeFailRate", text: "Change failure rate under 10%", state: "within" },
+          { id: "stillResolved24h", text: "Still resolved after 24 h over 85%", state: "within" },
+        ],
       }),
     ],
-    proposals: [promotionProposalFixture()],
+    proposals: [promotionProposalFixture({ title: HOSTILE, evidence: HOSTILE })],
+    changeLog: world.tuning.changeLog.map((entry) => ({
+      ...entry,
+      changes: [{ path: "attempts.perDay", before: 40, after: 50 }],
+    })),
   }
-  return { ...world, tuning }
+  const autonomy = structuredClone(world.autonomy)
+  autonomy.policy.attempts.perDay = 50
+  return {
+    ...world,
+    tuning,
+    autonomy,
+    tuningExperiments: {
+      "exp-1": {
+        changes: [{ path: "attempts.perDay", before: 40, after: 50 }],
+        appliedVersion: 1,
+        endedVersion: null,
+      },
+    },
+    policyChanges: world.policyChanges.map((entry) => ({
+      ...entry,
+      changes: [{ path: "attempts.perDay", before: 40, after: 50 }],
+    })),
+  }
 }
 
 const section = async (app: App) => {
@@ -93,11 +125,13 @@ describe("Approvals: tuning decisions", () => {
       endedVersion: null,
     }
     world.autonomy.policy.attempts.perItem = 2
+    world.tuning.proposals.push(proposalViewFixture())
     const hq = createFakeHq(world)
     const app = await renderApp({ path: "/app/approvals", hq })
     const region = await section(app)
     expect(region.querySelector("h2")?.textContent).toBe("Tuning decisions2")
     expect(within(region).queryByText(/Running · keep or revert/)).toBeNull()
+    expect(within(region).queryByText(/Allow 2 attempts per item/)).toBeNull()
   })
 
   it("the badge is 3 + 4 + 1 + 2 = 10 and 99+ above 99", async () => {
@@ -152,6 +186,11 @@ describe("Approvals: tuning decisions", () => {
     const region = await section(app)
     expect((await within(region).findByRole("alert")).textContent).toContain("hq had a problem")
     expect(within(app.getByRole("region", { name: /Needs you/ })).queryByRole("alert")).toBeNull()
+    for (const name of [/From the pipeline/, /Design reviews/]) {
+      const other = await app.findByRole("region", { name })
+      await waitFor(() => expect(within(other).queryByText(/^Loading /)).toBeNull())
+      expect(within(other).queryByRole("alert")).toBeNull()
+    }
   })
 
   it("Keep is one POST and the card leaves; a 409 says already decided", async () => {
@@ -162,7 +201,10 @@ describe("Approvals: tuning decisions", () => {
       name: "Fewer attempts a day · keep or revert",
     })
     fireEvent.click(within(card).getByRole("button", { name: "Keep" }))
-    fireEvent.click(within(card).getByRole("button", { name: "Keep" }))
+    expect(posts(hq)).toEqual([])
+    // A double click on the confirmation sends one request.
+    fireEvent.click(within(card).getByRole("button", { name: "Keep the widening" }))
+    fireEvent.click(within(card).getByRole("button", { name: "Keep the widening" }))
     await waitFor(() =>
       expect(within(region).queryByRole("article", { name: /keep or revert/ })).toBeNull(),
     )
@@ -190,12 +232,13 @@ describe("Approvals: tuning decisions", () => {
       },
     }
     fireEvent.click(within(c2).getByRole("button", { name: "Keep" }))
+    fireEvent.click(within(c2).getByRole("button", { name: "Keep the widening" }))
     expect((await within(c2).findByRole("alert")).textContent).toBe(
       "Already decided. Refresh to see the result.",
     )
   })
 
-  it("Approve promotion and Decline are one POST each", async () => {
+  it("Decline is one POST with the decline decision", async () => {
     const hq = createFakeHq(waiting())
     const app = await renderApp({ path: "/app/approvals", hq })
     const region = await section(app)
@@ -206,6 +249,57 @@ describe("Approvals: tuning decisions", () => {
     )
     expect(posts(hq)).toHaveLength(1)
     expect(posts(hq)[0]?.body).toMatchObject({ decision: "decline" })
+  })
+
+  it("Approve promotion asks first, then sends one promote and the card leaves", async () => {
+    const hq = createFakeHq(waiting())
+    const app = await renderApp({ path: "/app/approvals", hq })
+    const region = await section(app)
+    const promo = await within(region).findByRole("article", { name: /earned autonomy/ })
+    fireEvent.click(within(promo).getByRole("button", { name: "Approve promotion" }))
+    expect(posts(hq)).toEqual([])
+    fireEvent.click(within(promo).getByRole("button", { name: "Promote" }))
+    fireEvent.click(within(promo).getByRole("button", { name: "Promote" }))
+    await waitFor(() =>
+      expect(within(region).queryByRole("article", { name: /earned autonomy/ })).toBeNull(),
+    )
+    expect(posts(hq)).toHaveLength(1)
+    expect(posts(hq)[0]?.path).toBe("/v1/tuning/proposals/proposal-promo-1/decision")
+    expect(posts(hq)[0]?.body).toMatchObject({ decision: "promote" })
+  })
+
+  it("Revert is one POST with the revert decision and the card leaves", async () => {
+    const hq = createFakeHq(waiting())
+    const app = await renderApp({ path: "/app/approvals", hq })
+    const region = await section(app)
+    const card = await within(region).findByRole("article", { name: /keep or revert/ })
+    fireEvent.click(within(card).getByRole("button", { name: "Revert" }))
+    await waitFor(() =>
+      expect(within(region).queryByRole("article", { name: /keep or revert/ })).toBeNull(),
+    )
+    expect(posts(hq)).toHaveLength(1)
+    expect(posts(hq)[0]?.path).toBe("/v1/experiments/exp-1/decision")
+    expect(posts(hq)[0]?.body).toMatchObject({ decision: "revert" })
+  })
+
+  it("a promotion the ladder blocks cannot be approved, and says why", async () => {
+    const world = waiting()
+    world.tuning.ladder = world.tuning.ladder.map((l) =>
+      l.cls === "github_issue" ? { ...l, blockedBy: "founder_decision" as const } : l,
+    )
+    const hq = createFakeHq(world)
+    const app = await renderApp({ path: "/app/approvals", hq })
+    const promo = await within(await section(app)).findByRole("article", {
+      name: /earned autonomy/,
+    })
+    expect(
+      (within(promo).getByRole("button", { name: "Approve promotion" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true)
+    expect(promo.textContent).toContain("Waiting for a founder decision")
+    expect(promo.textContent).toContain(
+      "Recorded: applies when the founders decide autonomous starts",
+    )
   })
 
   it("a non-founder sees the explanation, not the cards", async () => {
@@ -221,6 +315,7 @@ describe("Approvals: tuning decisions", () => {
     const hq = createFakeHq(waiting())
     const app = await renderApp({ path: "/app/approvals", hq })
     await section(app)
+    expect(hq.sent.filter((s) => s.path === "/v1/tuning")).toHaveLength(1)
     fireEvent.focus(window)
     fireEvent(document, new Event("visibilitychange"))
     await app.queryClient.invalidateQueries({ queryKey: ["tuning"] })

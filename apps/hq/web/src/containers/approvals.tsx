@@ -251,6 +251,7 @@ function useTuningDecisions() {
   return {
     experiments,
     proposals,
+    ladder: view?.ladder ?? [],
     pending,
     errors,
     notice,

@@ -2,7 +2,9 @@ import { Button } from "@lab/ui/components/ui/button"
 import { useId } from "react"
 
 import type { HqError } from "../api/errors"
-import type { ExperimentView, TunerProposalView } from "../api/schemas"
+import type { ExperimentView, LadderEntryView, TunerProposalView } from "../api/schemas"
+import { WAITING_FOR_DECISION } from "../lib/policy-draft"
+import { ConfirmInline } from "./confirm-inline"
 import { SOURCE_LABELS } from "./source-table"
 import { EmptyState, ErrorBlock, LoadingBlock } from "./states"
 
@@ -18,6 +20,8 @@ export interface TuningDecisionsProps {
   onRevert(experimentId: string): void
   onApprove(proposalId: string): void
   onDecline(proposalId: string): void
+  /** The ladder rows, to hold a promotion the ladder blocks and to say when levels are only recorded. */
+  ladder?: LadderEntryView[]
   /** The id of the card whose write is on its way, or null. While set nothing can be clicked. */
   pending: string | null
   /** hq's answer to each refused write, by card id. */
@@ -36,6 +40,9 @@ function ExperimentDecision({ e, props }: { e: ExperimentView; props: TuningDeci
   const failed = e.status === "revert_failed"
   const locked = props.pending !== null
   const error = props.errors?.[e.id]
+  // The sweep also parks trials that do not widen, that were not measured or that tripped: only a
+  // widening whose guardrails all held earns the sentence.
+  const held = e.widening && e.guardrails.every((g) => g.state === "within" || g.state === "watch")
   return (
     <article
       aria-labelledby={titleId}
@@ -51,7 +58,9 @@ function ExperimentDecision({ e, props }: { e: ExperimentView; props: TuningDeci
         <p className="m-0 text-xs leading-snug text-muted-foreground wrap-anywhere">
           {failed
             ? "The automatic revert did not apply and needs you. The change is still live."
-            : "Trial finished, guardrails held, this widens what agents may do without you"}
+            : held
+              ? "Trial finished, guardrails held, this widens what agents may do without you"
+              : "Waiting for a founder: keep it or revert it."}
         </p>
         <p className="m-0 font-mono text-[11px] text-faint wrap-anywhere">{e.changeText}</p>
         {e.expiresAt ? (
@@ -61,7 +70,17 @@ function ExperimentDecision({ e, props }: { e: ExperimentView; props: TuningDeci
         ) : null}
       </div>
       <div className="flex flex-wrap gap-2">
-        {failed ? null : (
+        {failed ? null : e.widening ? (
+          <ConfirmInline
+            label="Keep"
+            confirmLabel="Keep the widening"
+            pending={locked}
+            describedBy={titleId}
+            onConfirm={() => props.onKeep(e.id)}
+          >
+            Keeping this widens what agents may do without you, and it stays that way.
+          </ConfirmInline>
+        ) : (
           <Button
             type="button"
             className={`${BUTTON} ${PRIMARY}`}
@@ -102,6 +121,9 @@ function PromotionDecision({ p, props }: { p: TunerProposalView; props: TuningDe
   const titleId = useId()
   const locked = props.pending !== null
   const error = props.errors?.[p.id]
+  const cls = p.changes[0]?.path.split(".")[1]
+  const ladder = props.ladder?.find((l) => l.cls === cls)
+  const blockedBy = ladder?.blockedBy ?? null
   return (
     <article
       aria-labelledby={titleId}
@@ -116,17 +138,34 @@ function PromotionDecision({ p, props }: { p: TunerProposalView; props: TuningDe
         </h3>
         <p className="m-0 text-xs leading-snug text-muted-foreground wrap-anywhere">{p.title}</p>
         <p className="m-0 text-xs leading-snug text-muted-foreground wrap-anywhere">{p.evidence}</p>
+        {ladder && !ladder.enforced ? (
+          <p className="m-0 text-xs text-muted-foreground">
+            Recorded: applies when the founders decide autonomous starts
+          </p>
+        ) : null}
+        {blockedBy === "founder_decision" ? (
+          <p className="m-0 text-xs text-solar">{WAITING_FOR_DECISION}</p>
+        ) : null}
+        {blockedBy === "readiness" ? (
+          <p className="m-0 text-xs text-solar">Waiting for the repo's readiness checks</p>
+        ) : null}
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          className={`${BUTTON} ${PRIMARY}`}
-          disabled={locked}
-          aria-describedby={titleId}
-          onClick={() => props.onApprove(p.id)}
-        >
-          Approve promotion
-        </Button>
+        {blockedBy !== null ? (
+          <Button type="button" className={`${BUTTON} ${PRIMARY}`} disabled>
+            Approve promotion
+          </Button>
+        ) : (
+          <ConfirmInline
+            label="Approve promotion"
+            confirmLabel="Promote"
+            pending={locked}
+            describedBy={titleId}
+            onConfirm={() => props.onApprove(p.id)}
+          >
+            This widens what agents may do without you. It stays until you or the ladder lowers it.
+          </ConfirmInline>
+        )}
         <Button
           type="button"
           variant="outline"

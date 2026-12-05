@@ -4,17 +4,50 @@ import { fireEvent, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { HqError } from "../api/errors"
+import type { LadderEntryView } from "../api/schemas"
 import { experimentFixture, promotionProposalFixture } from "../test/fixtures"
 import { renderInRouter } from "../test/render"
-import { TuningDecisionsSection, type TuningDecisionsProps } from "./tuning-decisions-section"
+import { type TuningDecisionsProps, TuningDecisionsSection } from "./tuning-decisions-section"
 
 const HOSTILE = '<img src=x onerror="alert(1)">'
 
+const HELD = [
+  { id: "changeFailRate", text: "Change failure rate under 10%", state: "within" },
+] as const
+
+function widening(over: Parameters<typeof experimentFixture>[0] = {}) {
+  return experimentFixture({
+    status: "awaiting_founder",
+    awaitingFounder: true,
+    widening: true,
+    changeText: "attempts.perDay 40 to 50",
+    guardrails: [...HELD],
+    ...over,
+  })
+}
+
+function ladderRow(over: Partial<LadderEntryView> = {}): LadderEntryView {
+  return {
+    cls: "github_issue",
+    label: "GitHub issues",
+    connected: true,
+    level: "observe",
+    nextLevel: "open_pr",
+    rule: "rule",
+    progress: { have: 10, need: 10, label: "10 of 10" },
+    eligible: true,
+    blockedBy: null,
+    demotionDue: false,
+    anchorItemId: null,
+    counted: [],
+    enforced: true,
+    ...over,
+  }
+}
+
 function props(over: Partial<TuningDecisionsProps> = {}): TuningDecisionsProps {
   return {
-    experiments: [
-      experimentFixture({ status: "awaiting_founder", awaitingFounder: true, widening: true }),
-    ],
+    experiments: [widening()],
     proposals: [promotionProposalFixture({ evidence: "20 clean merges, 0 reopens" })],
     onKeep: vi.fn(),
     onRevert: vi.fn(),
@@ -56,17 +89,83 @@ describe("TuningDecisionsSection", () => {
     expect(view.getByRole("button", { name: "Revert" })).toBeTruthy()
   })
 
-  it("each control calls up once with the card's id", async () => {
+  it("Keep on a widening and Approve promotion ask first; Revert and Decline call up at once", async () => {
     const p = props()
     const view = await renderInRouter(<TuningDecisionsSection {...p} />)
     fireEvent.click(view.getByRole("button", { name: "Keep" }))
-    fireEvent.click(view.getByRole("button", { name: "Revert" }))
     fireEvent.click(view.getByRole("button", { name: "Approve promotion" }))
+    expect(p.onKeep).not.toHaveBeenCalled()
+    expect(p.onApprove).not.toHaveBeenCalled()
+    expect(view.container.textContent).toContain(
+      "Keeping this widens what agents may do without you, and it stays that way.",
+    )
+    fireEvent.click(view.getByRole("button", { name: "Keep the widening" }))
+    fireEvent.click(view.getByRole("button", { name: "Promote" }))
+    fireEvent.click(view.getByRole("button", { name: "Revert" }))
     fireEvent.click(view.getByRole("button", { name: "Decline" }))
     expect(p.onKeep).toHaveBeenCalledExactlyOnceWith("exp-1")
-    expect(p.onRevert).toHaveBeenCalledExactlyOnceWith("exp-1")
     expect(p.onApprove).toHaveBeenCalledExactlyOnceWith("proposal-promo-1")
+    expect(p.onRevert).toHaveBeenCalledExactlyOnceWith("exp-1")
     expect(p.onDecline).toHaveBeenCalledExactlyOnceWith("proposal-promo-1")
+  })
+
+  it("a non-widening trial keeps with one click and gets T15's waiting line, not the widening reason", async () => {
+    const p = props({
+      experiments: [widening({ widening: false, changeText: "attempts.perDay 40 to 20" })],
+      proposals: [],
+    })
+    const view = await renderInRouter(<TuningDecisionsSection {...p} />)
+    const card = view.getByRole("article", { name: /keep or revert/ })
+    expect(card.textContent).toContain("Waiting for a founder: keep it or revert it.")
+    expect(card.textContent).not.toContain("this widens what agents may do")
+    fireEvent.click(within(card).getByRole("button", { name: "Keep" }))
+    expect(p.onKeep).toHaveBeenCalledExactlyOnceWith("exp-1")
+  })
+
+  it("a widening with an unmeasured or breached guardrail does not claim the guardrails held", async () => {
+    for (const state of ["no_data", "breached"] as const) {
+      const view = await renderInRouter(
+        <TuningDecisionsSection
+          {...props({
+            experiments: [
+              widening({
+                guardrails: [
+                  { id: "changeFailRate", text: "Change failure rate under 10%", state },
+                ],
+              }),
+            ],
+            proposals: [],
+          })}
+        />,
+      )
+      const card = view.getByRole("article", { name: /keep or revert/ })
+      expect(card.textContent).toContain("Waiting for a founder: keep it or revert it.")
+      expect(card.textContent).not.toContain("guardrails held")
+      view.unmount()
+    }
+  })
+
+  it("holds a blocked promotion and says when levels are only recorded", async () => {
+    const view = await renderInRouter(
+      <TuningDecisionsSection
+        {...props({
+          experiments: [],
+          ladder: [ladderRow({ blockedBy: "founder_decision", enforced: false })],
+        })}
+      />,
+    )
+    expect(
+      (view.getByRole("button", { name: "Approve promotion" }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(view.container.textContent).toContain("Waiting for a founder decision")
+    expect(view.container.textContent).toContain(
+      "Recorded: applies when the founders decide autonomous starts",
+    )
+    view.unmount()
+    const ready = await renderInRouter(
+      <TuningDecisionsSection {...props({ experiments: [], ladder: [ladderRow()] })} />,
+    )
+    expect(ready.container.textContent).not.toContain("Recorded:")
   })
 
   it("disables every control while a write is on its way", async () => {
@@ -104,7 +203,8 @@ describe("TuningDecisionsSection", () => {
     const view = await renderInRouter(
       <TuningDecisionsSection
         {...props({
-          experiments: [experimentFixture({ status: "awaiting_founder", title: HOSTILE })],
+          experiments: [widening({ title: HOSTILE })],
+          proposals: [promotionProposalFixture({ title: HOSTILE, evidence: HOSTILE })],
           errors: { "exp-1": "Already decided." },
         })}
       />,

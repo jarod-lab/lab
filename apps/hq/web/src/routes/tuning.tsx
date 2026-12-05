@@ -1,17 +1,11 @@
 import { createRoute } from "@tanstack/react-router"
 
-import { PageHeader } from "../components/page-header"
+import { Tuning } from "../containers/tuning"
 import { appRoute } from "./app"
 
-// A placeholder: Task 15 replaces it with the Tuning screen (containers/tuning.tsx). It reads and
-// writes nothing, so the route and its nav entry can land first.
-function TuningStub() {
-  return <PageHeader title="Tuning" subtitle="Every knob is versioned config" />
-}
-
-/** Tuning (`/tuning`). */
+/** Tuning (`/tuning`): experiments, the tuner's proposals, earned autonomy and the change log. */
 export const tuningRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/tuning",
-  component: TuningStub,
+  component: Tuning,
 })
